@@ -1,0 +1,188 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Officer Account Management Test</title>
+</head>
+<body>
+  <h2>Officer Account Management</h2>
+
+  <button onclick="loadOfficers()">Refresh Accounts</button>
+
+  <p id="message">Loading accounts...</p>
+  <div id="accounts"></div>
+
+  <script>
+    const API = "http://localhost:5000/api";
+
+    // LOAD OFFICER ACCOUNTS
+    async function loadOfficers() {
+      const token = localStorage.getItem("staffToken");
+      const message = document.getElementById("message");
+      const container = document.getElementById("accounts");
+
+      if (!token) {
+        message.textContent = "Please log in to the main app first.";
+        return;
+      }
+
+      try {
+        const response = await fetch(API + "/users", {
+          headers: {
+            Authorization: "Bearer " + token
+          }
+        });
+
+        const users = await response.json();
+
+        if (!response.ok) {
+          message.textContent =
+            "Error " + response.status + ": " + users.message;
+          return;
+        }
+
+        container.replaceChildren();
+
+        users.forEach(user => {
+          const card = document.createElement("div");
+
+          card.style.border = "1px solid #999";
+          card.style.padding = "12px";
+          card.style.margin = "10px 0";
+
+          const info = document.createElement("p");
+
+          info.textContent =
+            "ID: " + user.id +
+            " | Username: " + user.username +
+            " | Status: " +
+            (user.is_active ? "Active" : "Inactive");
+
+          const statusButton = document.createElement("button");
+
+          statusButton.textContent = user.is_active
+            ? "Deactivate"
+            : "Activate";
+
+          statusButton.onclick = () =>
+            changeStatus(user.id, !user.is_active);
+
+          const resetButton = document.createElement("button");
+
+          resetButton.textContent = "Reset Password";
+          resetButton.style.marginLeft = "10px";
+
+          resetButton.onclick = () => resetPassword(user.id);
+
+          card.appendChild(info);
+          card.appendChild(statusButton);
+          card.appendChild(resetButton);
+
+          container.appendChild(card);
+        });
+
+        message.textContent =
+          users.length + " officer account(s) found.";
+
+      } catch (error) {
+        message.textContent = "Network error: " + error.message;
+      }
+    }
+
+
+    // ACTIVATE OR DEACTIVATE OFFICER
+    async function changeStatus(id, active) {
+      const token = localStorage.getItem("staffToken");
+
+      if (!confirm(
+        "Change account status to " +
+        (active ? "Active" : "Inactive") + "?"
+      )) {
+        return;
+      }
+
+      try {
+        const response = await fetch(
+          API + "/users/" + id + "/status",
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: "Bearer " + token
+            },
+            body: JSON.stringify({
+              is_active: active
+            })
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          document.getElementById("message").textContent =
+            "Error " + response.status + ": " + data.message;
+          return;
+        }
+
+        await loadOfficers();
+
+      } catch (error) {
+        document.getElementById("message").textContent =
+          "Network error: " + error.message;
+      }
+    }
+
+
+    // RESET OFFICER PASSWORD
+    async function resetPassword(id) {
+      const token = localStorage.getItem("staffToken");
+
+      const newPassword = prompt(
+        "Enter a new test password (minimum 12 characters):"
+      );
+
+      if (!newPassword) return;
+
+      if (newPassword.length < 12) {
+        alert("Password must contain at least 12 characters.");
+        return;
+      }
+
+      if (!confirm("Confirm password reset?")) {
+        return;
+      }
+
+      try {
+        const response = await fetch(
+          API + "/users/" + id + "/password",
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: "Bearer " + token
+            },
+            body: JSON.stringify({
+              password: newPassword
+            })
+          }
+        );
+
+        const data = await response.json();
+
+        document.getElementById("message").textContent =
+          "HTTP " + response.status + ": " +
+          (data.message || "Request completed");
+
+      } catch (error) {
+        document.getElementById("message").textContent =
+          "Network error: " + error.message;
+      }
+    }
+
+
+    // INITIAL LOAD
+    loadOfficers();
+
+  </script>
+</body>
+</html>

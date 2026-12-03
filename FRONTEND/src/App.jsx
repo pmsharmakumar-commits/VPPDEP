@@ -1,0 +1,2611 @@
+
+import { useEffect, useState } from "react";
+import * as XLSX from "xlsx";
+import "./App.css";
+
+const API = "http://localhost:5000/api";
+function getLocalDateString() {
+  const today = new Date();
+
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+function D3Count({ value }) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let raf, start = null;
+    const to = Number(value) || 0;
+    const step = t => {
+      if (start === null) start = t;
+      const p = Math.min(1, (t - start) / 800);
+      setN(Math.round(to * (1 - Math.pow(1 - p, 3))));
+      if (p < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <>{n}</>;
+}
+function App() {
+  const [token, setToken] = useState(
+    localStorage.getItem("staffToken") || ""
+  );
+
+  const [user, setUser] = useState(null);
+  const [staff, setStaff] = useState([]);
+  const [deployments, setDeployments] = useState([]);
+  const [protecteeVisits, setProtecteeVisits] = useState([]);
+  const [activePage, setActivePage] = useState("dashboard");
+  const [protecteeMaster, setProtecteeMaster] = useState([]);
+  const [vehicleMaster, setVehicleMaster] = useState([]);
+  const [driverMaster, setDriverMaster] = useState([]);
+  const [masterImportBusy, setMasterImportBusy] = useState(false);
+  const [protecteeForm, setProtecteeForm] = useState({
+    protectee_name: "", protectee_designation: "",
+    state_security_category: "", delhi_security_category: "",
+    stay_duty_place: "", arrival_date: "", departure_date: "",
+    administrative_notes: "",
+    staff_assignments: [{ staff_id: "", duty_type: "PSO", duty_location: "", reporting_time: "", assignment_notes: "" }],
+    vehicles: []
+  });
+  // Staff availability and leave management
+const [availabilityRecords, setAvailabilityRecords] = useState([]);
+
+const [availabilityForm, setAvailabilityForm] = useState({
+  staff_id: "",
+  availability_type: "Casual Leave",
+  start_date: "",
+  end_date: "",
+  remarks: "",
+  reference_no: ""
+});
+
+const [showAvailability, setShowAvailability] = useState(false);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [showAuditLogs, setShowAuditLogs] = useState(false);
+  const [officerAccounts, setOfficerAccounts] = useState([]);
+const [showOfficerManagement, setShowOfficerManagement] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(
+  getLocalDateString()
+);
+const [deploymentSearch, setDeploymentSearch] = useState("");
+  const [message, setMessage] = useState("");
+
+  const [login, setLogin] = useState({
+    username: "",
+    password: ""
+  });
+
+  
+const emptyStaffForm = {
+  serial_no: "",
+  name: "",
+  designation: "",
+  belt_number: "",
+  pis_no: "",
+  mobile_number: "",
+  staff_category: "Permanent",
+  parent_unit: "",
+  place_of_posting: "",
+  current_status: "Active"
+};
+
+const [staffForm, setStaffForm] = useState({ ...emptyStaffForm });
+
+
+  const emptyDutyForm = {
+    staff_id: "",
+    duty_date: "",
+    duty_type: "General",
+    duty_location: "",
+    reporting_time: "",
+    instructions: ""
+  };
+
+  const [dutyForm, setDutyForm] = useState({ ...emptyDutyForm });
+
+  const [officerForm, setOfficerForm] = useState({
+    username: "",
+    password: ""
+  });
+
+  const [editingId, setEditingId] = useState(null);
+
+const [importRows, setImportRows] = useState([]);
+const [importPreview, setImportPreview] = useState(null);
+const [importFileName, setImportFileName] = useState("");
+const [importBusy, setImportBusy] = useState(false);
+
+  const isAdmin = user?.role === "admin";
+
+  async function api(path, options = {}) {
+    const response = await fetch(`${API}${path}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? {
+          Authorization: `Bearer ${token}`
+        } : {}),
+        ...options.headers
+      }
+    });
+
+    const data = await response.json();
+
+    if (response.status === 401 && token) {
+      logout();
+    }
+
+    if (!response.ok) {
+      throw new Error(data.message || "Request failed");
+    }
+
+    return data;
+  }
+
+  function logout() {
+    localStorage.removeItem("staffToken");
+    setToken("");
+    setUser(null);
+    setStaff([]);
+    setDeployments([]);
+    setProtecteeVisits([]);
+  }
+
+  async function loginUser(e) {
+    e.preventDefault();
+    setMessage("");
+
+    try {
+      const response = await fetch(`${API}/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(login)
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message);
+      }
+
+      localStorage.setItem("staffToken", data.token);
+      setToken(data.token);
+      setUser(data.user);
+      setLogin({ username: "", password: "" });
+      setMessage("Login successful");
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  
+async function loadData() {
+  try {
+    const [staffData, dutyData, availabilityData, protecteeData, protecteeMasterData, vehicleMasterData, driverMasterData] =
+      await Promise.all([
+        api("/staff-directory"),
+        api("/deployments"),
+        api("/staff-availability"),
+        api("/protectee-visits"),
+        api("/protectee-master"),
+        api("/vehicle-master"),
+        api("/driver-master")
+      ]);
+
+    setStaff(Array.isArray(staffData) ? staffData : []);
+    setDeployments(Array.isArray(dutyData) ? dutyData : []);
+    setProtecteeVisits(Array.isArray(protecteeData) ? protecteeData : []);
+    setProtecteeMaster(Array.isArray(protecteeMasterData) ? protecteeMasterData : []);
+    setVehicleMaster(Array.isArray(vehicleMasterData) ? vehicleMasterData : []);
+    setDriverMaster(Array.isArray(driverMasterData) ? driverMasterData : []);
+    setAvailabilityRecords(
+      Array.isArray(availabilityData) ? availabilityData : []
+    );
+
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+async function loadAuditLogs() {
+  try {
+    const data = await api("/audit-logs");
+    setAuditLogs(Array.isArray(data) ? data : []);
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+// LOAD OFFICER ACCOUNTS
+async function loadOfficerAccounts() {
+  try {
+    const data = await api("/users");
+    setOfficerAccounts(Array.isArray(data) ? data : []);
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+// ACTIVATE OR DEACTIVATE AN OFFICER
+async function changeOfficerStatus(id, isActive) {
+  const action = isActive ? "activate" : "deactivate";
+
+  if (!window.confirm(`Are you sure you want to ${action} this account?`)) {
+    return;
+  }
+
+  try {
+    await api(`/users/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_active: isActive })
+    });
+
+    setMessage(`Officer account ${action}d successfully.`);
+    await loadOfficerAccounts();
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+// RESET OFFICER PASSWORD
+async function resetOfficerPassword(id) {
+  const newPassword = window.prompt(
+    "Enter a new temporary password (minimum 12 characters):"
+  );
+
+  if (newPassword === null) return;
+
+  if (newPassword.length < 12 || newPassword.length > 200) {
+    setMessage("Password must contain between 12 and 200 characters.");
+    return;
+  }
+
+  if (!window.confirm("Confirm this password reset?")) return;
+
+  try {
+    await api(`/users/${id}/password`, {
+      method: "PATCH",
+      body: JSON.stringify({ password: newPassword })
+    });
+
+    setMessage("Officer password reset successfully.");
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+  useEffect(() => {
+    if (!token) return;
+
+    let active = true;
+
+    async function initialize() {
+      try {
+        const data = await api("/me");
+
+        if (!active) return;
+
+        setUser(data.user);
+
+       await loadData();
+
+if (!active) return;
+      } catch (error) {
+        if (active) setMessage(error.message);
+      }
+    }
+
+    initialize();
+
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  
+async function saveStaff(e) {
+  e.preventDefault();
+
+  try {
+    const path = editingId
+      ? `/staff-directory/${editingId}`
+      : "/staff-directory";
+
+    await api(path, {
+      method: editingId ? "PUT" : "POST",
+      body: JSON.stringify(staffForm)
+    });
+
+    setStaffForm({ ...emptyStaffForm });
+    setEditingId(null);
+
+    setMessage(
+      editingId
+        ? "Staff directory record updated successfully"
+        : "Staff directory record added successfully"
+    );
+
+    await loadData();
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+// Submit leave or training request
+async function submitAvailability(e) {
+  e.preventDefault();
+
+  try {
+    await api("/staff-availability", {
+      method: "POST",
+      body: JSON.stringify(availabilityForm)
+    });
+
+    setAvailabilityForm({
+      staff_id: "",
+      availability_type: "Casual Leave",
+      start_date: "",
+      end_date: "",
+      remarks: "",
+      reference_no: ""
+    });
+
+    setMessage("Leave/training request submitted successfully.");
+
+    await loadData();
+
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+// Approve or reject request - admin only
+async function reviewAvailability(id, status) {
+  try {
+    await api(`/staff-availability/${id}/approval`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        approval_status: status
+      })
+    });
+
+    setMessage(`Request ${status.toLowerCase()} successfully.`);
+
+    await loadData();
+
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+function editStaff(person) {
+  setEditingId(person.id);
+
+  setStaffForm({
+    serial_no: person.serial_no || "",
+    name: person.name || "",
+    designation: person.designation || "",
+    belt_number: person.belt_number || "",
+    pis_no: person.pis_no || "",
+    mobile_number: person.mobile_number || "",
+    staff_category: person.staff_category || "Permanent",
+    parent_unit: person.parent_unit || "",
+    place_of_posting: person.place_of_posting || "",
+    current_status: person.current_status || "Active"
+  });
+
+  window.scrollTo({
+    top: 0,
+    behavior: "smooth"
+  });
+}
+
+
+  async function assignDuty(e) {
+  e.preventDefault();
+
+  console.log("Assign Duty button clicked");
+  console.log("Duty form data:", dutyForm);
+
+  setMessage("Submitting assignment...");
+
+  
+    try {
+      await api("/deployments", {
+        method: "POST",
+        body: JSON.stringify(dutyForm)
+      });
+
+      setDutyForm({ ...emptyDutyForm });
+
+      setMessage("Assignment created successfully");
+      await loadData();
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  async function importMasterFile(event, endpoint, kind) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setMasterImportBusy(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array" });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
+      if (!rows.length) throw new Error("The selected Excel sheet is empty");
+      const normalized = rows.map(row => {
+        const result = {};
+        Object.entries(row).forEach(([key, value]) => {
+          result[String(key).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")] = String(value ?? "").trim();
+        });
+        return result;
+      });
+      const result = await api(endpoint, {
+        method: "POST",
+        body: JSON.stringify({ records: normalized })
+      });
+      setMessage(result.message || `${kind} imported successfully`);
+      await loadData();
+    } catch (error) {
+      setMessage(error.message || `Unable to import ${kind}`);
+    } finally {
+      setMasterImportBusy(false);
+      event.target.value = "";
+    }
+  }
+
+  function downloadImportTemplate(kind) {
+    const templates = {
+      protectees: [{ protectee_name: "Example Name", designation: "Example Designation", state_security_category: "", delhi_security_category: "" }],
+      vehicles: [{ vehicle_type: "Escort Car", registration_no: "XX00XX0000", make_model: "Make / Model" }],
+      drivers: [{ driver_name: "Example Driver", mobile_number: "", licence_number: "" }]
+    };
+    const sheet = XLSX.utils.json_to_sheet(templates[kind]);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "Import Template");
+    XLSX.writeFile(book, `${kind}-import-template.xlsx`);
+  }
+
+  function updateProtecteeField(field, value) {
+    setProtecteeForm(previous => ({ ...previous, [field]: value }));
+  }
+
+  function updateProtecteeStaff(index, field, value) {
+    setProtecteeForm(previous => ({
+      ...previous,
+      staff_assignments: previous.staff_assignments.map((row, i) =>
+        i === index ? { ...row, [field]: value } : row
+      )
+    }));
+  }
+
+  function updateProtecteeVehicle(index, field, value) {
+    setProtecteeForm(previous => ({
+      ...previous,
+      vehicles: previous.vehicles.map((row, i) =>
+        i === index ? { ...row, [field]: value } : row
+      )
+    }));
+  }
+
+  async function createProtecteeVisit(e) {
+    e.preventDefault();
+    setMessage("Saving protectee deployment...");
+    try {
+      await api("/protectee-visits", {
+        method: "POST",
+        body: JSON.stringify(protecteeForm)
+      });
+      setProtecteeForm({
+        protectee_name: "", protectee_designation: "",
+        state_security_category: "", delhi_security_category: "",
+        stay_duty_place: "", arrival_date: "", departure_date: "",
+        administrative_notes: "",
+        staff_assignments: [{ staff_id: "", duty_type: "PSO", duty_location: "", reporting_time: "", assignment_notes: "" }],
+        vehicles: []
+      });
+      setMessage("Protectee deployment saved successfully");
+      await loadData();
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  async function updateProtecteeAssignmentStatus(id, status) {
+    try {
+      await api(`/protectee-assignments/${id}`, {
+        method: "PATCH", body: JSON.stringify({ duty_status: status })
+      });
+      setMessage("Protectee staff duty status updated");
+      await loadData();
+    } catch (error) { setMessage(error.message); }
+  }
+
+  async function updateStatus(id, status) {
+    try {
+      await api(`/deployments/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          duty_status: status
+        })
+      });
+
+      setMessage("Status updated successfully");
+      await loadData();
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  async function createOfficer(e) {
+  e.preventDefault();
+
+  try {
+    await api("/users", {
+      method: "POST",
+      body: JSON.stringify(officerForm)
+    });
+
+    setOfficerForm({
+      username: "",
+      password: ""
+    });
+
+    setMessage("Officer account created successfully.");
+
+    await loadOfficerAccounts();
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+  // Deployments for the selected date
+const selectedDateDeployments = deployments.filter(
+  d => d.duty_date === selectedDate
+);
+
+// Staff with an active assignment on the selected date
+const assignedStaffIds = new Set(
+  selectedDateDeployments
+    .filter(d => d.duty_status === "Assigned")
+    .map(d => Number(d.staff_id))
+);
+
+// Dashboard statistics
+const totalStaff = staff.length;
+
+const totalDateAssignments = selectedDateDeployments.length;
+
+const assignedCount = assignedStaffIds.size;
+const completedDateCount = selectedDateDeployments.filter(
+  d => d.duty_status === "Completed"
+).length;
+
+const cancelledDateCount = selectedDateDeployments.filter(
+  d => d.duty_status === "Cancelled"
+).length;
+const availableCount = Math.max(
+  0,
+  totalStaff - assignedCount
+);
+
+// Return only staff who are active and free for the complete requested date range.
+// Approved leave/training and existing active assignments make a staff member unavailable.
+function getAvailableStaffForRange(startDate, endDate, selectedStaffIds = [], keepStaffId = "") {
+  if (!startDate || !endDate) return [];
+
+  const start = String(startDate).slice(0, 10);
+  const end = String(endDate).slice(0, 10);
+  const overlaps = (from, to) => {
+    if (!from || !to) return false;
+    const a = String(from).slice(0, 10);
+    const b = String(to).slice(0, 10);
+    return a <= end && b >= start;
+  };
+
+  const selected = new Set(selectedStaffIds.map(String).filter(id => id && id !== String(keepStaffId)));
+
+  return staff.filter(person => {
+    const id = String(person.id);
+    const status = String(person.current_status || "Active").trim().toLowerCase();
+    if (status !== "active") return false;
+    if (selected.has(id)) return false;
+
+    const onApprovedLeave = availabilityRecords.some(record =>
+      String(record.staff_id) === id &&
+      String(record.approval_status || "").toLowerCase() === "approved" &&
+      overlaps(record.start_date, record.end_date)
+    );
+    if (onApprovedLeave) return false;
+
+    const onExistingDuty = deployments.some(record =>
+      String(record.staff_id) === id &&
+      String(record.duty_status || "Assigned").toLowerCase() === "assigned" &&
+      overlaps(record.duty_date, record.duty_date)
+    );
+    if (onExistingDuty) return false;
+
+    const onProtecteeDeployment = protecteeVisits.some(visit =>
+      overlaps(visit.arrival_date, visit.departure_date) &&
+      (visit.staff_assignments || []).some(assignment =>
+        String(assignment.staff_id) === id &&
+        String(assignment.duty_status || "Assigned").toLowerCase() === "assigned"
+      )
+    );
+    return !onProtecteeDeployment;
+  });
+}
+
+// For Assign Staff Duty, never retain a selected staff member in the
+// available list if the selected duty date makes that person unavailable.
+const dutyDateAvailableStaff = getAvailableStaffForRange(
+  dutyForm.duty_date,
+  dutyForm.duty_date
+);
+
+  // LOGIN SCREEN
+  // Search and filter deployments
+const filteredDeployments = deployments.filter(duty => {
+  const search = deploymentSearch.toLowerCase().trim();
+
+  return (
+    duty.name?.toLowerCase().includes(search) ||
+    duty.designation?.toLowerCase().includes(search) ||
+    duty.duty_date?.includes(search) ||
+    duty.duty_status?.toLowerCase().includes(search) ||
+    duty.duty_type?.toLowerCase().includes(search) ||
+    duty.duty_location?.toLowerCase().includes(search) ||
+    duty.reporting_time?.includes(search)
+  );
+});
+// Staff identity details (Belt No., PIS No., Mobile No.) for a duty / assignment row.
+// Uses values on the row if the server sends them, otherwise looks the person up in the staff directory.
+function getStaffInfo(row) {
+  const sid = row?.staff_id ?? row?.staffId;
+  const person =
+    staff.find(p => sid != null && String(p.id) === String(sid)) ||
+    staff.find(p => row?.name && p.name === row.name && (!row.designation || p.designation === row.designation)) ||
+    {};
+  return {
+    belt_number: row?.belt_number || person.belt_number || "",
+    pis_no: row?.pis_no || person.pis_no || "",
+    mobile_number: row?.mobile_number || person.mobile_number || ""
+  };
+}
+function exportToExcel() {
+  // Build the protectee deployment sheet from the protectee visit records,
+  // not from the separate generic duty list. This keeps protectee assignments
+  // in the consolidated workbook even when there are no generic deployments.
+  const protecteeDeploymentRows = protecteeVisits.flatMap(visit => {
+    const assignments = Array.isArray(visit.staff_assignments)
+      ? visit.staff_assignments
+      : [];
+
+    if (assignments.length === 0) {
+      return [{
+        "Protectee Name": visit.protectee_name || "",
+        "Designation": visit.protectee_designation || "",
+        "State Security Category": visit.state_security_category || "",
+        "Delhi Security Category": visit.delhi_security_category || "",
+        "Place of Stay / Duty": visit.stay_duty_place || "",
+        "Arrival Date": visit.arrival_date || "",
+        "Departure Date": visit.departure_date || "",
+        "Staff Name": "",
+        "Staff Designation": "",
+        "Belt No.": "",
+        "PIS No.": "",
+        "Mobile No.": "",
+        "Duty Type": "",
+        "Duty Place": "",
+        "Reporting Time": "",
+        "Duty Status": ""
+      }];
+    }
+
+    return assignments.map(assignment => ({
+      "Protectee Name": visit.protectee_name || "",
+      "Designation": visit.protectee_designation || "",
+      "State Security Category": visit.state_security_category || "",
+      "Delhi Security Category": visit.delhi_security_category || "",
+      "Place of Stay / Duty": visit.stay_duty_place || "",
+      "Arrival Date": visit.arrival_date || "",
+      "Departure Date": visit.departure_date || "",
+      "Staff Name": assignment.name || "",
+      "Staff Designation": assignment.designation || "",
+      "Belt No.": getStaffInfo(assignment).belt_number,
+      "PIS No.": getStaffInfo(assignment).pis_no,
+      "Mobile No.": getStaffInfo(assignment).mobile_number,
+      "Duty Type": assignment.duty_type || "",
+      "Duty Place": assignment.duty_location || "",
+      "Reporting Time": assignment.reporting_time || "",
+      "Duty Status": assignment.duty_status || "Assigned"
+    }));
+  });
+
+  // Available staff is calculated for the dashboard's selected report date.
+  const reportDate = selectedDate || getLocalDateString();
+  const onApprovedLeave = person => availabilityRecords.some(record =>
+    String(record.staff_id) === String(person.id) &&
+    String(record.approval_status || "").toLowerCase() === "approved" &&
+    String(record.start_date || "").slice(0, 10) <= reportDate &&
+    String(record.end_date || "").slice(0, 10) >= reportDate
+  );
+  const onGenericDuty = person => deployments.some(duty =>
+    String(duty.staff_id) === String(person.id) &&
+    String(duty.duty_date || "").slice(0, 10) === reportDate &&
+    String(duty.duty_status || "Assigned").toLowerCase() === "assigned"
+  );
+  const onProtecteeDuty = person => protecteeVisits.some(visit => {
+    const visitOverlaps = String(visit.arrival_date || "").slice(0, 10) <= reportDate &&
+      String(visit.departure_date || "").slice(0, 10) >= reportDate;
+    return visitOverlaps && (visit.staff_assignments || []).some(assignment =>
+      String(assignment.staff_id) === String(person.id) &&
+      String(assignment.duty_status || "Assigned").toLowerCase() === "assigned"
+    );
+  });
+
+  const availableStaffRows = staff
+    .filter(person =>
+      String(person.current_status || "Active").toLowerCase() === "active" &&
+      !onApprovedLeave(person) &&
+      !onGenericDuty(person) &&
+      !onProtecteeDuty(person)
+    )
+    .map(person => ({
+      "Report Date": reportDate,
+      "Serial No.": person.serial_no || "",
+      "Staff Name": person.name || "",
+      "Designation": person.designation || "",
+      "Belt Number": person.belt_number || "",
+      "PIS No.": person.pis_no || "",
+      "Staff Category": person.staff_category || "",
+      "Parent Unit / Cell": person.parent_unit || "",
+      "Place of Posting": person.place_of_posting || "",
+      "Current Status": person.current_status || "Active"
+    }));
+
+  // Reserve staff are those with a Reserve duty type in either deployment module.
+  const reserveStaffRows = [
+    ...deployments
+      .filter(duty => String(duty.duty_type || "").toLowerCase() === "reserve")
+      .map(duty => ({
+        "Report Date": duty.duty_date || "",
+        "Staff Name": duty.name || "",
+        "Designation": duty.designation || "",
+        "Reserve Source": "Assign Staff Duty",
+        "Protectee / Visit": "",
+        "Duty Location": duty.duty_location || "",
+        "Reporting Time": duty.reporting_time || "",
+        "Status": duty.duty_status || ""
+      })),
+    ...protecteeVisits.flatMap(visit =>
+      (visit.staff_assignments || [])
+        .filter(assignment => String(assignment.duty_type || "").toLowerCase() === "reserve")
+        .map(assignment => ({
+          "Report Date": `${visit.arrival_date || ""} to ${visit.departure_date || ""}`,
+          "Staff Name": assignment.name || "",
+          "Designation": assignment.designation || "",
+          "Reserve Source": "Protectee Deployment",
+          "Protectee / Visit": visit.protectee_name || "",
+          "Duty Location": assignment.duty_location || "",
+          "Reporting Time": assignment.reporting_time || "",
+          "Status": assignment.duty_status || "Assigned"
+        }))
+    )
+  ];
+
+  const leaveRows = availabilityRecords.map(record => ({
+    "Staff Name": record.staff_name || "",
+    "Leave / Training Type": record.availability_type || "",
+    "From Date": record.start_date || "",
+    "To Date": record.end_date || "",
+    "Approval Status": record.approval_status || "",
+    "Reference No.": record.reference_no || "",
+    "Remarks": record.remarks || ""
+  }));
+
+  const workbook = XLSX.utils.book_new();
+  const addSheet = (rows, sheetName, emptyMessage) => {
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    if (rows.length === 0) {
+      XLSX.utils.sheet_add_aoa(sheet, [[emptyMessage]], { origin: "A2" });
+    }
+    XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
+  };
+
+  addSheet(protecteeDeploymentRows, "Protectee Deployment", "No protectee deployment records found.");
+  addSheet(availableStaffRows, "Available Staff", `Available staff as on ${reportDate}. No matching staff found.`);
+  addSheet(reserveStaffRows, "Reserve Staff", "No staff marked with Reserve duty type found.");
+  addSheet(leaveRows, "Leave Statement", "No leave or training requests found.");
+
+  XLSX.writeFile(
+    workbook,
+    `consolidated-staff-report-${reportDate}.xlsx`
+  );
+
+  setMessage("Consolidated report downloaded: Protectee Deployment, Available Staff, Reserve Staff and Leave Statement.");
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function printProtecteeDeploymentOrder(visit) {
+  const printWindow = window.open("", "_blank", "width=1000,height=750");
+  if (!printWindow) {
+    setMessage("The print window was blocked. Allow pop-ups for this application and try again.");
+    return;
+  }
+
+  const staffRows = (visit.staff_assignments || []).map((assignment, index) => `
+    <tr>
+      <td>${index + 1}</td>
+      <td>${escapeHtml(assignment.name)}</td>
+      <td>${escapeHtml(assignment.designation)}</td>
+      <td>${escapeHtml(getStaffInfo(assignment).belt_number || "—")}</td>
+      <td>${escapeHtml(getStaffInfo(assignment).pis_no || "—")}</td>
+      <td>${escapeHtml(getStaffInfo(assignment).mobile_number || "—")}</td>
+      <td>${escapeHtml(assignment.duty_type)}</td>
+      <td>${escapeHtml(assignment.duty_location || "—")}</td>
+      <td>${escapeHtml(assignment.reporting_time || "—")}</td>
+      <td>${escapeHtml(assignment.duty_status)}</td>
+    </tr>`).join("");
+
+  const vehicleRows = (visit.vehicles || []).map((vehicle, index) => `
+    <tr>
+      <td>${index + 1}</td>
+      <td>${escapeHtml(vehicle.vehicle_type)}</td>
+      <td>${escapeHtml(vehicle.registration_no || "—")}</td>
+      <td>${escapeHtml(vehicle.make_model || "—")}</td>
+      <td>${escapeHtml(vehicle.assigned_driver || "—")}</td>
+    </tr>`).join("");
+
+  const documentHtml = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Protectee Deployment Order - ${escapeHtml(visit.protectee_name)}</title>
+<style>
+  body{font-family:Arial,sans-serif;color:#111;margin:28px;font-size:12px}
+  h1,h2{text-align:center;margin:6px 0} h1{font-size:19px} h2{font-size:15px;margin-top:22px}
+  .sub{text-align:center;margin:4px 0 18px}.details{display:grid;grid-template-columns:1fr 1fr;gap:8px 24px;margin:18px 0}
+  .details div{padding:5px 0;border-bottom:1px solid #ddd}strong{display:inline-block;min-width:145px}
+  table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #777;padding:7px;text-align:left}th{background:#eee}
+  .signatures{display:flex;justify-content:space-between;margin-top:65px}.signatures div{width:40%;border-top:1px solid #222;text-align:center;padding-top:7px}
+  .footer{margin-top:28px;font-size:10px;color:#555;text-align:center}
+  @media print{body{margin:15mm}button{display:none}}
+</style></head><body>
+<h1>STAFF DEPLOYMENT ORDER</h1><p class="sub">Protectee Deployment / Administrative Record</p>
+<div class="details">
+  <div><strong>Protectee Name:</strong> ${escapeHtml(visit.protectee_name)}</div>
+  <div><strong>Designation:</strong> ${escapeHtml(visit.protectee_designation)}</div>
+  <div><strong>State Security Category:</strong> ${escapeHtml(visit.state_security_category || "Not entered")}</div>
+  <div><strong>Delhi Security Category:</strong> ${escapeHtml(visit.delhi_security_category || "Not entered")}</div>
+  <div><strong>Place of Stay / Duty:</strong> ${escapeHtml(visit.stay_duty_place || "Not entered")}</div>
+  <div><strong>Arrival Date:</strong> ${escapeHtml(visit.arrival_date)}</div>
+  <div><strong>Departure Date:</strong> ${escapeHtml(visit.departure_date)}</div>
+</div>
+<h2>Staff Deployment</h2>
+<table><thead><tr><th>Sl.</th><th>Staff Name</th><th>Designation</th><th>Belt No.</th><th>PIS No.</th><th>Mobile No.</th><th>Duty Type</th><th>Duty Place</th><th>Reporting Time</th><th>Status</th></tr></thead><tbody>${staffRows || '<tr><td colspan="10">No staff assignments recorded</td></tr>'}</tbody></table>
+<h2>Vehicle Deployment</h2>
+<table><thead><tr><th>Sl.</th><th>Vehicle Type</th><th>Registration No.</th><th>Make / Model</th><th>Assigned Driver</th></tr></thead><tbody>${vehicleRows || '<tr><td colspan="5">No vehicle details recorded</td></tr>'}</tbody></table>
+<div class="signatures"><div>Prepared By</div><div>Approved By</div></div>
+<p class="footer">Generated from Staff Deployment Management System on ${escapeHtml(new Date().toLocaleString())}. Administrative record only.</p>
+<script>window.onload=function(){window.focus();window.print();};</script>
+</body></html>`;
+
+  printWindow.document.open();
+  printWindow.document.write(documentHtml);
+  printWindow.document.close();
+}
+
+function exportProtecteeReportsToExcel() {
+  if (!protecteeVisits.length) {
+    setMessage("There are no protectee deployment records to export.");
+    return;
+  }
+
+  const visitRows = protecteeVisits.map(visit => ({
+    
+    "Protectee Name": visit.protectee_name || "",
+    "Designation": visit.protectee_designation || "",
+    "State Security Category": visit.state_security_category || "",
+    "Delhi Security Category": visit.delhi_security_category || "",
+    "Place of Stay / Duty": visit.stay_duty_place || "",
+    "Arrival Date": visit.arrival_date || "",
+    "Departure Date": visit.departure_date || ""
+  }));
+
+  const assignmentRows = protecteeVisits.flatMap(visit =>
+    (visit.staff_assignments || []).map(assignment => ({
+      
+      "Protectee Name": visit.protectee_name || "",
+      "Staff Name": assignment.name || "",
+      "Staff Designation": assignment.designation || "",
+      "Belt No.": getStaffInfo(assignment).belt_number,
+      "PIS No.": getStaffInfo(assignment).pis_no,
+      "Mobile No.": getStaffInfo(assignment).mobile_number,
+      "Duty Type": assignment.duty_type || "",
+      "Duty Place": assignment.duty_location || "",
+      "Reporting Time": assignment.reporting_time || "",
+      "Duty Status": assignment.duty_status || ""
+    }))
+  );
+
+  const vehicleRows = protecteeVisits.flatMap(visit =>
+    (visit.vehicles || []).map(vehicle => ({
+      
+      "Protectee Name": visit.protectee_name || "",
+      "Vehicle Type": vehicle.vehicle_type || "",
+      "Registration Number": vehicle.registration_no || "",
+      "Make / Model": vehicle.make_model || "",
+      "Assigned Driver": vehicle.assigned_driver || ""
+    }))
+  );
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(visitRows), "Protectee Visits");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(assignmentRows), "Staff Assignments");
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(vehicleRows), "Vehicles");
+  XLSX.writeFile(workbook, `protectee-deployment-report-${getLocalDateString()}.xlsx`);
+  setMessage("Protectee deployment Excel report downloaded successfully.");
+}
+// STAFF DIRECTORY EXCEL IMPORT
+async function handleStaffExcelFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+
+  setImportPreview(null);
+  setImportRows([]);
+  setImportFileName(file.name);
+
+  try {
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: "array" });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+
+    if (!sheet) throw new Error("Excel sheet is empty.");
+
+    const rows = XLSX.utils.sheet_to_json(sheet, {
+      defval: "",
+      raw: false
+    });
+
+    if (!rows.length) throw new Error("No records found in Excel.");
+
+    const mappedRows = rows.map(row => {
+      const headers = {};
+
+      Object.keys(row).forEach(key => {
+        headers[key.toLowerCase().replace(/[^a-z0-9]/g, "")] = row[key];
+      });
+
+      const getValue = (...names) => {
+        for (const name of names) {
+          const key = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+          if (headers[key] !== undefined) {
+            return String(headers[key]).trim();
+          }
+        }
+        return "";
+      };
+
+      return {
+        serial_no: getValue("Serial No", "Serial Number"),
+        name: getValue("Name", "Staff Name"),
+        designation: getValue("Designation"),
+        belt_number: getValue("Belt Number", "Belt No"),
+        pis_no: getValue("PIS No", "PIS Number", "PIS"),
+        mobile_number: getValue("Mobile Number", "Mobile No"),
+        staff_category: getValue("Staff Category", "Staff Type") || "Permanent",
+        parent_unit: getValue("Parent Unit", "Parent Unit Cell"),
+        place_of_posting: getValue("Place of Posting", "Present Unit", "Department"),
+        current_status: getValue("Current Status") || "Active"
+      };
+    });
+
+    setImportRows(mappedRows);
+    setMessage(`${mappedRows.length} Excel records loaded. Click Preview Import.`);
+  } catch (error) {
+    setMessage("Excel reading error: " + error.message);
+  }
+}
+
+async function previewStaffImport() {
+  if (!importRows.length) {
+    setMessage("Please select an Excel file first.");
+    return;
+  }
+
+  setImportBusy(true);
+
+  try {
+    const data = await api("/staff-directory/import/preview", {
+      method: "POST",
+      body: JSON.stringify({ rows: importRows })
+    });
+
+    setImportPreview(data);
+    setMessage("Excel import preview is ready.");
+  } catch (error) {
+    setMessage(error.message);
+  } finally {
+    setImportBusy(false);
+  }
+}
+
+async function commitStaffImport() {
+  if (!importPreview || importPreview.summary.errors > 0) {
+    setMessage("Please correct all import errors before continuing.");
+    return;
+  }
+
+  if (!window.confirm("Are you sure you want to import these staff records?")) {
+    return;
+  }
+
+  setImportBusy(true);
+
+  try {
+    const data = await api("/staff-directory/import", {
+      method: "POST",
+      body: JSON.stringify({ rows: importRows })
+    });
+
+    setMessage(
+      `Import successful. Added: ${data.summary.added}, Updated: ${data.summary.updated}.`
+    );
+
+    setImportRows([]);
+    setImportPreview(null);
+    setImportFileName("");
+
+    await loadData();
+  } catch (error) {
+    setMessage(error.message);
+  } finally {
+    setImportBusy(false);
+  }
+}
+  if (!token || !user) {
+    return (
+      <div className="login-page">
+        <div className="login-card">
+          <div className="login-brand-logo">
+            <img src="/images/delhi-police-logo.png" alt="Delhi Police logo placeholder"/>
+          </div>
+
+          <h1>Staff Deployment</h1>
+          <p>Management System</p>
+
+          {message && (
+            <div className="message">{message}</div>
+          )}
+
+          <form onSubmit={loginUser}>
+            <label>Username</label>
+
+            <input
+              value={login.username}
+              onChange={e => setLogin({
+                ...login,
+                username: e.target.value
+              })}
+              required
+            />
+
+            <label>Password</label>
+
+            <input
+              type="password"
+              value={login.password}
+              onChange={e => setLogin({
+                ...login,
+                password: e.target.value
+              })}
+              required
+            />
+
+            <button type="submit">Login</button>
+          </form>
+
+          <small>Authorized users only</small>
+        </div>
+      </div>
+    );
+  }
+
+
+  // ===== 3D dashboard data =====
+  const d3Fmt = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  const d3Day = value => String(value || "").slice(0, 10);
+  const d3Week = Array.from({ length: 7 }, (_, i) => {
+    const base = new Date(`${selectedDate || getLocalDateString()}T00:00:00`);
+    base.setDate(base.getDate() + i);
+    const key = d3Fmt(base);
+    const dutyCount = deployments.filter(d => d3Day(d.duty_date) === key && d.duty_status !== "Cancelled").length;
+    const protecteeCount = protecteeVisits.reduce((sum, v) =>
+      d3Day(v.arrival_date) <= key && d3Day(v.departure_date) >= key
+        ? sum + (v.staff_assignments || []).filter(a => a.duty_status !== "Cancelled").length
+        : sum, 0);
+    return {
+      key,
+      label: base.toLocaleDateString("en-IN", { weekday: "short" }),
+      dm: base.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
+      total: dutyCount + protecteeCount,
+      dutyCount,
+      protecteeCount
+    };
+  });
+  const d3Max = Math.max(1, ...d3Week.map(d => d.total));
+  const d3ActiveVisits = protecteeVisits.filter(v => d3Day(v.arrival_date) <= selectedDate && d3Day(v.departure_date) >= selectedDate);
+  const d3StatusTotal = assignedCount + completedDateCount + cancelledDateCount;
+  const d3Pct = n => (d3StatusTotal ? (n / d3StatusTotal) * 100 : 0);
+  const d3Donut = d3StatusTotal === 0
+    ? "conic-gradient(#33415c 0 100%)"
+    : `conic-gradient(#38bdf8 0 ${d3Pct(assignedCount)}%, #34d399 ${d3Pct(assignedCount)}% ${d3Pct(assignedCount) + d3Pct(completedDateCount)}%, #fb7185 ${d3Pct(assignedCount) + d3Pct(completedDateCount)}% 100%)`;
+  const d3Utilisation = totalStaff ? Math.round((assignedCount / totalStaff) * 100) : 0;
+  const d3Kpis = [
+    { label: "Total Staff", value: totalStaff, icon: "👮", tone: "blue" },
+    { label: "Deployments Today", value: totalDateAssignments, icon: "📋", tone: "violet" },
+    { label: "Assigned Staff", value: assignedCount, icon: "🛡️", tone: "gold" },
+    { label: "Available Staff", value: availableCount, icon: "✅", tone: "green" },
+    { label: "Protectee Visits", value: d3ActiveVisits.length, icon: "⭐", tone: "rose" }
+  ];
+
+  const d3Board = [
+    ...selectedDateDeployments.filter(d => d.duty_status !== "Cancelled").map(d => ({
+      key: "d" + d.id, row: d, name: d.name, designation: d.designation, type: d.duty_type || "General",
+      place: d.duty_location, time: d.reporting_time, who: ""
+    })),
+    ...d3ActiveVisits.flatMap(v => (v.staff_assignments || []).filter(a => a.duty_status !== "Cancelled").map(a => ({
+      key: "p" + a.id, row: a, name: a.name, designation: a.designation, type: a.duty_type || "PSO",
+      place: a.duty_location || v.stay_duty_place, time: a.reporting_time, who: v.protectee_name
+    })))
+  ];
+  const d3TypeMap = d3Board.reduce((m, b) => { m[b.type] = (m[b.type] || 0) + 1; return m; }, {});
+  const d3Types = Object.entries(d3TypeMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const d3TypeMax = Math.max(1, ...d3Types.map(t => t[1]));
+  const d3Tilt = e => {
+    const el = e.currentTarget, r = el.getBoundingClientRect();
+    el.style.setProperty("--ry", `${((e.clientX - r.left) / r.width - 0.5) * 16}deg`);
+    el.style.setProperty("--rx", `${-((e.clientY - r.top) / r.height - 0.5) * 16}deg`);
+  };
+  const d3TiltReset = e => { e.currentTarget.style.setProperty("--ry", "0deg"); e.currentTarget.style.setProperty("--rx", "0deg"); };
+
+  const phase5PageStyle = page => ({ display: activePage === page ? "block" : "none" });
+  const pageOptions = [
+    ["dashboard", "Dashboard"],
+    ["protectees", "Protectee Deployments"],
+    ["assignDuty", "Assign Staff Duty"],
+    ["protecteeMaster", "Protectee List"],
+    ["staff", "Staff Management"],
+    ["vehicles", "Vehicle Management"],
+    ["drivers", "Driver Management"],
+    ["leave", "Leave Management"],
+    ["reports", "Reports"]
+  ];
+  if (isAdmin) pageOptions.push(["officers", "Officer Management"], ["audit", "Audit Logs"]);
+
+  function handlePageChange(event) {
+    const page = event.target.value;
+    setActivePage(page);
+    if (page === "leave") loadData();
+    if (page === "officers" && isAdmin) loadOfficerAccounts();
+    if (page === "audit" && isAdmin) loadAuditLogs();
+  }
+
+  return (
+    <div className="app">
+
+      <header className="topbar">
+        <div className="topbar-brand">
+          <img className="delhi-police-logo" src="/images/delhi-police-logo.png" alt="Delhi Police logo placeholder"/>
+          <div>
+            <h1>Staff Deployment System</h1>
+            <p>Delhi Police | Department Administration</p>
+          </div>
+        </div>
+
+        <nav className="phase5-nav" aria-label="Main pages">
+          <label htmlFor="main-page-menu">Open page:</label>
+          <select id="main-page-menu" value={activePage} onChange={handlePageChange}>
+            {pageOptions.map(([page, label]) => <option key={page} value={page}>{label}</option>)}
+          </select>
+        </nav>
+        <div className="profile">
+          <span>
+            {user.username} ({user.role})
+          </span>
+
+          <button onClick={logout}>
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <section className="staff-visual-strip" aria-label="Delhi Police personnel banner">
+        <img className="staff-visual-photo commando-photo" src="/images/commando-photo.png" alt="Illustrative commando portrait" />
+        <div className="staff-visual-title" onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
+          <style>{`
+.staff-visual-strip{perspective:1000px}
+.staff-visual-strip .staff-visual-title{--rx:0deg;--ry:0deg;position:relative;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  overflow:hidden;text-align:center;padding:16px 22px!important;margin:0 12px;border-radius:20px;isolation:isolate;transform-style:preserve-3d;
+  transform:rotateX(var(--rx)) rotateY(var(--ry));transition:transform .18s ease-out;
+  background:radial-gradient(520px 160px at 50% 0%,rgba(96,165,250,.45),transparent 70%),linear-gradient(160deg,#0c2a6b 0%,#0a1a4a 55%,#060f2d 100%)!important;
+  border:1px solid rgba(253,224,138,.55);
+  box-shadow:0 22px 34px -14px rgba(0,0,0,.75),0 8px 0 -2px #92400e,0 0 0 1px rgba(255,255,255,.06) inset,0 1px 0 rgba(255,255,255,.35) inset}
+.staff-visual-strip .staff-visual-title::before{content:"";position:absolute;inset:auto -10% -2px -10%;height:55%;z-index:-1;opacity:.35;
+  background-image:linear-gradient(rgba(147,180,255,.8) 1px,transparent 1px),linear-gradient(90deg,rgba(147,180,255,.8) 1px,transparent 1px);background-size:28px 28px;
+  transform:perspective(260px) rotateX(60deg);transform-origin:bottom;animation:vtgrid 5s linear infinite;
+  -webkit-mask-image:linear-gradient(to top,#000,transparent);mask-image:linear-gradient(to top,#000,transparent)}
+.staff-visual-strip .staff-visual-title::after{content:"";position:absolute;top:0;left:-60%;width:40%;height:100%;z-index:1;pointer-events:none;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.28),transparent);transform:skewX(-20deg);animation:vtshine 5s ease-in-out infinite}
+@keyframes vtgrid{to{background-position:0 28px}}
+@keyframes vtshine{0%,55%{left:-60%}100%{left:150%}}
+.staff-visual-title .vt-top{display:flex;align-items:center;gap:12px;transform:translateZ(46px)}
+.staff-visual-title .vt-top i{display:block;width:54px;height:3px;border-radius:3px;background:linear-gradient(90deg,transparent,#fcd34d);box-shadow:0 2px 6px rgba(245,158,11,.7)}
+.staff-visual-title .vt-top i:last-child{transform:scaleX(-1)}
+.staff-visual-title .vt-name{font-size:30px!important;font-weight:900!important;letter-spacing:5px!important;line-height:1;color:#fde68a!important;
+  text-shadow:0 1px 0 #f59e0b,0 2px 0 #d97706,0 3px 0 #b45309,0 4px 0 #92400e,0 5px 0 #78350f,0 6px 0 #451a03,0 14px 18px rgba(0,0,0,.6),0 0 22px rgba(251,191,36,.35)}
+.staff-visual-title .vt-sub{font-size:17px!important;font-weight:800!important;letter-spacing:.8px;color:#fff!important;transform:translateZ(30px);
+  text-shadow:0 1px 0 #93c5fd,0 2px 0 #3b82f6,0 3px 0 #1d4ed8,0 4px 0 #1e3a8a,0 10px 14px rgba(0,0,0,.55)}
+.staff-visual-title .vt-pills{display:flex;gap:10px;margin-top:4px;transform:translateZ(38px)}
+.staff-visual-title .vt-pills b{padding:3px 14px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;color:#1c1203;
+  background:linear-gradient(180deg,#fde68a,#f59e0b);box-shadow:0 3px 0 #92400e,0 7px 10px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.7)}
+@media(max-width:700px){.staff-visual-title .vt-name{font-size:20px!important;letter-spacing:3px!important}.staff-visual-title .vt-sub{font-size:13px!important}}
+`}</style>
+          <div className="vt-top"><i /><span className="vt-name">DELHI POLICE</span><i /></div>
+          <strong className="vt-sub">Staff Deployment Management System</strong>
+          <div className="vt-pills"><b>Peace</b><b>Service</b><b>Justice</b></div>
+        </div>
+        <img className="staff-visual-photo pso-photo" src="/images/pso-photo.png" alt="Illustrative personal security officer portrait" />
+      </section>
+
+      {message && (
+        <div className="message">{message}</div>
+      )}
+
+      {isAdmin && activePage === "audit" && (
+        <section className="panel">
+          <div className="section-heading">
+            <h2>Audit Logs</h2>
+            <button
+              type="button"
+              className="secondary"
+              onClick={loadAuditLogs}
+            >
+              Refresh Logs
+            </button>
+          </div>
+
+          <p>Recent administrative activities (latest records first).</p>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date / Time</th>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Action</th>
+                  <th>Record Type</th>
+                  <th>Record ID</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditLogs.map((log, index) => (
+                  <tr key={log.id || index}>
+                    <td>{log.created_at || log.timestamp || "—"}</td>
+                    <td>{log.actor_username || "—"}</td>
+                    <td>{log.actor_role || "—"}</td>
+                    <td>{log.action || "—"}</td>
+                    <td>{log.entity_type || "—"}</td>
+                    <td>{log.entity_id || "—"}</td>
+                    <td>{log.details || "—"}</td>
+                  </tr>
+                ))}
+                {auditLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={7}>No audit records found yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+{isAdmin && activePage === "officers" && (
+  <section className="panel">
+    <div className="section-heading">
+      <h2>Officer Account Management</h2>
+
+      <button
+        type="button"
+        className="secondary"
+        onClick={loadOfficerAccounts}
+      >
+        Refresh Accounts
+      </button>
+    </div>
+
+    <p>
+      View, activate, deactivate and reset officer accounts.
+    </p>
+
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Username</th>
+            <th>Role</th>
+            <th>Status</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+
+        <tbody>
+          {officerAccounts.map(officer => (
+            <tr key={officer.id}>
+              <td>{officer.id}</td>
+
+              <td>{officer.username}</td>
+
+              <td>{officer.role}</td>
+
+              <td>
+                {officer.is_active ? "Active" : "Inactive"}
+              </td>
+
+              <td>{officer.created_at || "—"}</td>
+
+              <td>
+                <div className="actions">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      changeOfficerStatus(
+                        officer.id,
+                        !officer.is_active
+                      )
+                    }
+                  >
+                    {officer.is_active ? "Deactivate" : "Activate"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => resetOfficerPassword(officer.id)}
+                  >
+                    Reset Password
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+
+          {officerAccounts.length === 0 && (
+            <tr>
+              <td colSpan={6}>
+                No officer accounts found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  </section>
+)}
+      <section className="d3-stage" style={phase5PageStyle("dashboard")}>
+  <style>{`
+.d3-stage{position:relative;overflow:hidden;border-radius:28px;padding:30px;margin-bottom:24px;color:#e8eefc;isolation:isolate;
+  background:radial-gradient(1100px 520px at 8% -10%,#1d4ed8 0%,transparent 58%),radial-gradient(900px 520px at 105% 0%,#9a3412 0%,transparent 55%),linear-gradient(160deg,#070d22,#0a1430 55%,#050914);
+  box-shadow:0 40px 80px -24px rgba(2,6,23,.85),inset 0 1px 0 rgba(255,255,255,.1);font-family:"Segoe UI",system-ui,Arial,sans-serif}
+.d3-stage *{box-sizing:border-box}
+.d3-floor{position:absolute;left:-20%;right:-20%;bottom:-10px;height:60%;z-index:-1;opacity:.28;pointer-events:none;
+  background-image:linear-gradient(rgba(125,160,255,.55) 1px,transparent 1px),linear-gradient(90deg,rgba(125,160,255,.55) 1px,transparent 1px);
+  background-size:46px 46px;transform:perspective(520px) rotateX(62deg);transform-origin:bottom;animation:d3grid 6s linear infinite;
+  -webkit-mask-image:linear-gradient(to top,#000,transparent 85%);mask-image:linear-gradient(to top,#000,transparent 85%)}
+@keyframes d3grid{to{background-position:0 46px}}
+.d3-orb{position:absolute;z-index:-1;border-radius:50%;filter:blur(64px);opacity:.5;pointer-events:none;animation:d3float 9s ease-in-out infinite}
+.d3-orb.a{width:240px;height:240px;background:#f59e0b;top:-70px;right:10%}.d3-orb.b{width:280px;height:280px;background:#3b82f6;bottom:-100px;left:-50px;animation-delay:-4s}
+@keyframes d3float{0%,100%{transform:translateY(0)}50%{transform:translateY(24px)}}
+.d3-hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:20px;margin-bottom:30px}
+.d3-brand{display:flex;align-items:center;gap:26px}
+.d3-cube-scene{width:84px;height:84px;perspective:620px;flex:none;margin:6px 10px 6px 4px}
+.d3-cube{position:relative;width:100%;height:100%;transform-style:preserve-3d;animation:d3spin 16s linear infinite;filter:drop-shadow(0 18px 16px rgba(0,0,0,.55))}
+@keyframes d3spin{from{transform:rotateX(-22deg) rotateY(0)}to{transform:rotateX(-22deg) rotateY(360deg)}}
+.d3-face{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:21px;letter-spacing:1px;color:#fde68a;
+  border:2px solid rgba(253,224,138,.75);background:linear-gradient(145deg,rgba(29,78,216,.92),rgba(7,13,34,.95));box-shadow:inset 0 0 22px rgba(245,158,11,.4)}
+.d3-face:nth-child(1){transform:translateZ(42px)}.d3-face:nth-child(2){transform:rotateY(180deg) translateZ(42px)}
+.d3-face:nth-child(3){transform:rotateY(90deg) translateZ(42px)}.d3-face:nth-child(4){transform:rotateY(-90deg) translateZ(42px)}
+.d3-face:nth-child(5){transform:rotateX(90deg) translateZ(42px)}.d3-face:nth-child(6){transform:rotateX(-90deg) translateZ(42px)}
+.d3-title{margin:0;font-size:34px;font-weight:900;letter-spacing:.5px;line-height:1.05;
+  background:linear-gradient(90deg,#fde68a,#f59e0b 38%,#fff 72%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 4px 0 rgba(0,0,0,.4)) drop-shadow(0 10px 14px rgba(0,0,0,.35))}
+.d3-sub{margin:8px 0 0;color:#9fb3d9;font-size:12px;letter-spacing:2.2px;text-transform:uppercase}
+.d3-date{display:flex;flex-direction:column;gap:5px;padding:12px 16px;border-radius:16px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.15);
+  backdrop-filter:blur(12px);box-shadow:0 14px 28px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.2)}
+.d3-date span{font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#9fb3d9}
+.d3-date input{background:rgba(2,6,23,.6);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 10px;font-size:15px;color-scheme:dark}
+.d3-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(176px,1fr));gap:20px;perspective:1200px;margin-bottom:28px}
+.d3-card{--rx:0deg;--ry:0deg;position:relative;padding:20px 18px 18px;border-radius:22px;transform-style:preserve-3d;overflow:hidden;
+  transform:rotateX(var(--rx)) rotateY(var(--ry));transition:transform .16s ease-out,box-shadow .25s;
+  background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.18);
+  box-shadow:0 26px 40px -14px rgba(0,0,0,.7),0 8px 0 -2px var(--edge),inset 0 1px 0 rgba(255,255,255,.3);animation:d3bob 5s ease-in-out infinite}
+.d3-card:nth-child(2n){animation-delay:-1.2s}.d3-card:nth-child(3n){animation-delay:-2.4s}
+@keyframes d3bob{0%,100%{translate:0 0}50%{translate:0 -6px}}
+.d3-card:hover{box-shadow:0 40px 56px -16px rgba(0,0,0,.8),0 10px 0 -2px var(--edge),0 0 44px -6px var(--glow),inset 0 1px 0 rgba(255,255,255,.35)}
+.d3-card::before{content:"";position:absolute;width:150px;height:150px;border-radius:50%;right:-44px;top:-56px;background:var(--glow);opacity:.4;filter:blur(32px)}
+.d3-card::after{content:"";position:absolute;top:0;left:-70%;width:45%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.22),transparent);transform:skewX(-18deg);animation:d3shine 5.5s ease-in-out infinite}
+@keyframes d3shine{0%,60%{left:-70%}100%{left:140%}}
+.d3-card.blue{--edge:#1d4ed8;--glow:#3b82f6}.d3-card.violet{--edge:#6d28d9;--glow:#8b5cf6}.d3-card.gold{--edge:#b45309;--glow:#f59e0b}
+.d3-card.green{--edge:#047857;--glow:#10b981}.d3-card.rose{--edge:#be123c;--glow:#fb7185}
+.d3-ico{position:relative;font-size:28px;display:inline-block;transform:translateZ(50px);filter:drop-shadow(0 10px 8px rgba(0,0,0,.55))}
+.d3-num{position:relative;margin:8px 0 2px;font-size:46px;font-weight:900;line-height:1;transform:translateZ(66px);text-shadow:0 7px 0 rgba(0,0,0,.3),0 16px 26px rgba(0,0,0,.45)}
+.d3-lab{position:relative;font-size:12px;letter-spacing:1.3px;text-transform:uppercase;color:#b6c6e6;transform:translateZ(30px)}
+.d3-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:22px;margin-bottom:22px}
+@media(max-width:960px){.d3-row{grid-template-columns:1fr}}
+.d3-panel{padding:22px;border-radius:22px;background:linear-gradient(160deg,rgba(255,255,255,.11),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.15);
+  box-shadow:0 28px 44px -20px rgba(0,0,0,.75),inset 0 1px 0 rgba(255,255,255,.2)}
+.d3-panel h3{margin:0 0 4px;font-size:17px;color:#fff;letter-spacing:.5px}.d3-panel p{margin:0 0 14px;color:#9fb3d9;font-size:12px}
+.d3-chart{display:flex;align-items:flex-end;justify-content:space-around;gap:10px;height:240px;padding:26px 10px 0;border-bottom:2px solid rgba(255,255,255,.2);perspective:900px}
+.d3-col{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;flex:1;cursor:pointer;background:none;border:0;color:inherit;padding:0}
+.d3-val{font-weight:900;font-size:15px;margin-bottom:18px;color:#fde68a}
+.d3-bar{position:relative;width:40px;min-height:6px;height:var(--h);border-radius:3px 3px 0 0;background:linear-gradient(180deg,#60a5fa,#1d4ed8);
+  transform:rotateX(-6deg);transform-origin:bottom;transition:height .7s cubic-bezier(.2,.9,.3,1.2),filter .2s,transform .2s;box-shadow:-12px 0 26px -8px rgba(37,99,235,.6)}
+.d3-bar::before{content:"";position:absolute;left:0;top:-13px;width:100%;height:13px;background:#93c5fd;transform:skewX(-45deg);transform-origin:bottom left}
+.d3-bar::after{content:"";position:absolute;left:100%;top:0;width:13px;height:100%;background:#1e3a8a;transform:skewY(-45deg);transform-origin:top left}
+.d3-col:hover .d3-bar{filter:brightness(1.25);transform:rotateX(-6deg) translateY(-5px)}
+.d3-col.on .d3-bar{background:linear-gradient(180deg,#fcd34d,#d97706);box-shadow:-12px 0 30px -6px rgba(245,158,11,.75)}
+.d3-col.on .d3-bar::before{background:#fef3c7}.d3-col.on .d3-bar::after{background:#92400e}
+.d3-day{margin-top:12px;font-size:12px;font-weight:800;color:#e8eefc}.d3-dm{font-size:10px;color:#8ea3cc}
+.d3-donut-wrap{display:flex;justify-content:center;perspective:700px;height:190px}
+.d3-donut{position:relative;width:170px;height:170px;transform:rotateX(52deg);transform-style:preserve-3d}
+.d3-ring{position:absolute;inset:0;border-radius:50%;-webkit-mask:radial-gradient(circle,transparent 46%,#000 47%);mask:radial-gradient(circle,transparent 46%,#000 47%)}
+.d3-ring.layer{background:#0f172a;filter:brightness(.55)}
+.d3-donut-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;transform:translateZ(0) rotateX(-52deg)}
+.d3-donut-c b{font-size:32px;line-height:1;text-shadow:0 4px 0 rgba(0,0,0,.35)}.d3-donut-c small{font-size:10px;color:#9fb3d9;letter-spacing:1px;text-transform:uppercase}
+.d3-legend{display:grid;gap:8px;margin-top:6px}
+.d3-leg{display:flex;align-items:center;justify-content:space-between;font-size:13px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09)}
+.d3-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}
+.d3-meter{margin-top:14px}.d3-meter span{display:flex;justify-content:space-between;font-size:12px;color:#b6c6e6;margin-bottom:6px}
+.d3-track{height:12px;border-radius:99px;background:rgba(2,6,23,.65);box-shadow:inset 0 3px 6px rgba(0,0,0,.6)}
+.d3-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#34d399,#fbbf24,#fb7185);box-shadow:0 3px 10px rgba(251,191,36,.5);transition:width .7s}
+.d3-hbar{display:grid;grid-template-columns:90px 1fr 30px;align-items:center;gap:10px;margin:11px 0;font-size:13px}
+.d3-htrack{height:16px;border-radius:8px;background:rgba(2,6,23,.6);box-shadow:inset 0 3px 6px rgba(0,0,0,.6)}
+.d3-hfill{height:100%;border-radius:8px;background:linear-gradient(180deg,#fcd34d,#d97706);box-shadow:0 5px 0 #92400e,0 8px 14px rgba(245,158,11,.4);transition:width .7s}
+.d3-board{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;perspective:1100px}
+.d3-duty{--rx:0deg;--ry:0deg;padding:14px 16px;border-radius:16px;transform:rotateX(var(--rx)) rotateY(var(--ry));transition:transform .16s ease-out;
+  background:linear-gradient(150deg,rgba(255,255,255,.13),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.14);border-left:4px solid #f59e0b;
+  box-shadow:0 18px 28px -14px rgba(0,0,0,.7)}
+.d3-duty b{display:block;font-size:15px;color:#fff}.d3-duty small{color:#9fb3d9}
+.d3-tag{display:inline-block;margin:8px 6px 6px 0;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(245,158,11,.18);color:#fde68a;border:1px solid rgba(245,158,11,.4)}
+.d3-meta{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px;font-size:12px;color:#c9d6f2;margin-top:4px}.d3-meta span{color:#8ea3cc}
+.d3-empty{padding:26px;text-align:center;color:#8ea3cc;font-size:14px;border:1px dashed rgba(255,255,255,.2);border-radius:16px}
+/* date-wise report restyle */
+.d3-report{border-radius:24px!important;background:linear-gradient(160deg,#0b1430,#0a1129)!important;color:#e8eefc!important;border:1px solid rgba(255,255,255,.12)!important;
+  box-shadow:0 30px 50px -24px rgba(2,6,23,.8),inset 0 1px 0 rgba(255,255,255,.12)!important}
+.d3-report h2,.d3-report p,.d3-report strong{color:#fff!important}
+.d3-report .stat{background:linear-gradient(145deg,rgba(255,255,255,.12),rgba(255,255,255,.03))!important;border:1px solid rgba(255,255,255,.14)!important;color:#e8eefc!important;
+  border-radius:16px!important;box-shadow:0 14px 24px -12px rgba(0,0,0,.7),0 5px 0 -2px #1d4ed8!important}
+.d3-report .stat span{color:#9fb3d9!important}.d3-report .stat h2{color:#fde68a!important}
+.d3-report table{border-collapse:separate!important;border-spacing:0 6px!important;background:transparent!important}
+.d3-report th{background:#14213f!important;color:#fde68a!important;border:0!important;letter-spacing:.8px;text-transform:uppercase;font-size:11px}
+.d3-report td{background:rgba(255,255,255,.06)!important;color:#e8eefc!important;border:0!important}
+.d3-report tbody tr:hover td{background:rgba(245,158,11,.14)!important}
+`}</style>
+  <div className="d3-floor" /><div className="d3-orb a" /><div className="d3-orb b" />
+
+  <div className="d3-hero">
+    <div className="d3-brand">
+      <div className="d3-cube-scene"><div className="d3-cube">
+        <div className="d3-face">VPP</div><div className="d3-face">DP</div><div className="d3-face">CELL</div>
+        <div className="d3-face">★</div><div className="d3-face">🛡</div><div className="d3-face">⚑</div>
+      </div></div>
+      <div>
+        <h2 className="d3-title">VPP Deployment Cell</h2>
+        <p className="d3-sub">Command Dashboard • {selectedDate}</p>
+      </div>
+    </div>
+    <label className="d3-date">
+      <span>Select Dashboard Date</span>
+      <input type="date" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} />
+    </label>
+  </div>
+
+  <div className="d3-kpis">
+    {d3Kpis.map(k => (
+      <div key={k.label} className={"d3-card " + k.tone} onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
+        <span className="d3-ico">{k.icon}</span>
+        <div className="d3-num"><D3Count value={k.value} /></div>
+        <div className="d3-lab">{k.label}</div>
+      </div>
+    ))}
+  </div>
+
+  <div className="d3-row">
+    <div className="d3-panel">
+      <h3>7-Day Deployment Outlook</h3>
+      <p>Duty deployments + protectee staff assignments from the selected date. Click a bar to open that day.</p>
+      <div className="d3-chart">
+        {d3Week.map(day => (
+          <button type="button" key={day.key} className={"d3-col" + (day.key === selectedDate ? " on" : "")}
+            onClick={() => setSelectedDate(day.key)} title={`${day.dutyCount} duty • ${day.protecteeCount} protectee`}>
+            <span className="d3-val">{day.total}</span>
+            <span className="d3-bar" style={{ "--h": `${Math.max(3, (day.total / d3Max) * 160)}px` }} />
+            <span className="d3-day">{day.label}</span>
+            <span className="d3-dm">{day.dm}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+
+    <div className="d3-panel">
+      <h3>Duty Status</h3>
+      <p>Selected date: {totalDateAssignments} deployment(s)</p>
+      <div className="d3-donut-wrap">
+        <div className="d3-donut">
+          {[7, 6, 5, 4, 3, 2, 1].map(n => <div key={n} className="d3-ring layer" style={{ transform: `translateZ(-${n * 3}px)` }} />)}
+          <div className="d3-ring" style={{ background: d3Donut }} />
+          <div className="d3-donut-c"><b>{totalDateAssignments}</b><small>Duties</small></div>
+        </div>
+      </div>
+      <div className="d3-legend">
+        <div className="d3-leg"><span><i style={{ background: "#38bdf8" }} />Assigned</span><b>{assignedCount}</b></div>
+        <div className="d3-leg"><span><i style={{ background: "#34d399" }} />Completed</span><b>{completedDateCount}</b></div>
+        <div className="d3-leg"><span><i style={{ background: "#fb7185" }} />Cancelled</span><b>{cancelledDateCount}</b></div>
+      </div>
+      <div className="d3-meter">
+        <span><em>Staff utilisation</em><b>{d3Utilisation}%</b></span>
+        <div className="d3-track"><div className="d3-fill" style={{ width: `${d3Utilisation}%` }} /></div>
+      </div>
+    </div>
+  </div>
+
+  <div className="d3-row">
+    <div className="d3-panel">
+      <h3>Live Duty Board</h3>
+      <p>Staff on duty for {selectedDate} (general duties and protectee assignments).</p>
+      {d3Board.length === 0 ? <div className="d3-empty">No staff deployed on this date.</div> : (
+        <div className="d3-board">
+          {d3Board.slice(0, 9).map(b => { const info = getStaffInfo(b.row); return (
+            <div key={b.key} className="d3-duty" onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
+              <b>{b.name}</b><small>{b.designation}</small>
+              <div><span className="d3-tag">{b.type}</span>{b.who && <span className="d3-tag">{b.who}</span>}</div>
+              <div className="d3-meta">
+                <div><span>Belt:</span> {info.belt_number || "—"}</div><div><span>PIS:</span> {info.pis_no || "—"}</div>
+                <div><span>Mobile:</span> {info.mobile_number || "—"}</div><div><span>Time:</span> {b.time || "—"}</div>
+                <div style={{ gridColumn: "1 / -1" }}><span>Place:</span> {b.place || "—"}</div>
+              </div>
+            </div>); })}
+        </div>
+      )}
+      {d3Board.length > 9 && <p style={{ marginTop: 12 }}>+ {d3Board.length - 9} more — see the full report below.</p>}
+    </div>
+
+    <div className="d3-panel">
+      <h3>Duty Types</h3>
+      <p>Top duty types on the selected date</p>
+      {d3Types.length === 0 ? <div className="d3-empty">No data</div> : d3Types.map(([name, n]) => (
+        <div className="d3-hbar" key={name}><span>{name}</span>
+          <div className="d3-htrack"><div className="d3-hfill" style={{ width: `${(n / d3TypeMax) * 100}%` }} /></div><b>{n}</b></div>
+      ))}
+    </div>
+  </div>
+</section>
+
+<section className="panel d3-report" style={phase5PageStyle("dashboard")}>
+  <h2>Date-wise Deployment Report</h2>
+
+  <p>
+    Report Date: <strong>{selectedDate}</strong>
+  </p>
+
+  <div className="stats">
+    <div className="stat">
+      <span>Total Assignments</span>
+      <h2>{totalDateAssignments}</h2>
+    </div>
+
+    <div className="stat">
+      <span>Assigned</span>
+      <h2>{assignedCount}</h2>
+    </div>
+
+    <div className="stat">
+      <span>Completed</span>
+      <h2>{completedDateCount}</h2>
+    </div>
+
+    <div className="stat">
+      <span>Cancelled</span>
+      <h2>{cancelledDateCount}</h2>
+    </div>
+  </div>
+
+  <div className="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Staff Name</th>
+          <th>Designation</th>
+          <th>Belt No.</th>
+          <th>PIS No.</th>
+          <th>Mobile No.</th>
+          <th>Date</th>
+          <th>Duty Type</th>
+          <th>Location</th>
+          <th>Reporting Time</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+
+      <tbody>
+        {selectedDateDeployments.map(duty => (
+          <tr key={duty.id}>
+            <td>{duty.name}</td>
+            <td>{duty.designation}</td>
+            <td>{getStaffInfo(duty).belt_number || "—"}</td>
+            <td>{getStaffInfo(duty).pis_no || "—"}</td>
+            <td>{getStaffInfo(duty).mobile_number || "—"}</td>
+            <td>{duty.duty_date}</td>
+            <td>{duty.duty_type || "General"}</td>
+            <td>{duty.duty_location || "—"}</td>
+            <td>{duty.reporting_time || "—"}</td>
+            <td>{duty.duty_status}</td>
+          </tr>
+        ))}
+
+        {selectedDateDeployments.length === 0 && (
+          <tr>
+            <td colSpan={10}>
+              No assignments found for this date.
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section className="panel" style={phase5PageStyle("staff")}>
+  <h2>Staff Master Directory – Excel Import</h2>
+
+  <p>
+    Upload an Excel file to add new staff or update existing
+    staff records using PIS Number.
+  </p>
+
+  <label>Select Staff Excel File</label>
+
+  <input
+    type="file"
+    accept=".xlsx,.xls"
+    onChange={handleStaffExcelFile}
+  />
+
+  {importFileName && (
+    <p>Selected file: {importFileName}</p>
+  )}
+
+  <button
+    type="button"
+    onClick={previewStaffImport}
+    disabled={importRows.length === 0 || importBusy}
+  >
+    {importBusy ? "Please wait..." : "Preview Import"}
+  </button>
+
+  {importPreview && (
+    <div>
+      <h3>Import Summary</h3>
+
+      <div className="stats">
+        <div className="stat">
+          <span>Total Records</span>
+          <h2>{importPreview.summary.total}</h2>
+        </div>
+
+        <div className="stat">
+          <span>New Staff</span>
+          <h2>{importPreview.summary.added}</h2>
+        </div>
+
+        <div className="stat">
+          <span>Existing Staff to Update</span>
+          <h2>{importPreview.summary.updated}</h2>
+        </div>
+
+        <div className="stat">
+          <span>Errors</span>
+          <h2>{importPreview.summary.errors}</h2>
+        </div>
+      </div>
+
+      <h3>Records to Import</h3>
+
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Excel Row</th>
+              <th>Action</th>
+              <th>Name</th>
+              <th>PIS Number</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {importPreview.records.map((record, index) => (
+              <tr key={index}>
+                <td>{record.row}</td>
+                <td>{record.action}</td>
+                <td>{record.name}</td>
+                <td>{record.pis_no}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {importPreview.errors.length > 0 && (
+        <>
+          <h3>Import Errors</h3>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Excel Row</th>
+                  <th>Error</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {importPreview.errors.map((error, index) => (
+                  <tr key={index}>
+                    <td>{error.row}</td>
+                    <td>{error.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      <button
+        type="button"
+        onClick={commitStaffImport}
+        disabled={
+          importBusy ||
+          importPreview.summary.errors > 0 ||
+          importPreview.records.length === 0
+        }
+      >
+        Confirm and Import Staff
+      </button>
+
+      <button
+        type="button"
+        className="secondary"
+        onClick={() => {
+          setImportPreview(null);
+          setImportRows([]);
+          setImportFileName("");
+        }}
+      >
+        Clear Import
+      </button>
+    </div>
+  )}
+</section>
+
+<div className="section-grid">
+
+          <section className="panel" style={phase5PageStyle("staff")}>
+            <h2>
+              {editingId ? "Edit Staff" : "Register Staff"}
+            </h2>
+
+<form onSubmit={saveStaff}>
+
+  <label>Serial Number</label>
+  <input
+    type="text"
+    placeholder="Enter serial number"
+    value={staffForm.serial_no}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      serial_no: e.target.value
+    })}
+  />
+
+  <label>Staff Name</label>
+  <input
+    type="text"
+    placeholder="Enter staff name"
+    value={staffForm.name}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      name: e.target.value
+    })}
+    required
+  />
+
+  <label>Designation</label>
+  <input
+    type="text"
+    placeholder="Enter designation"
+    value={staffForm.designation}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      designation: e.target.value
+    })}
+    required
+  />
+
+  <label>Belt Number</label>
+  <input
+    type="text"
+    placeholder="Enter belt number"
+    value={staffForm.belt_number}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      belt_number: e.target.value
+    })}
+  />
+
+  <label>PIS Number</label>
+  <input
+    type="text"
+    placeholder="Enter PIS number"
+    value={staffForm.pis_no}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      pis_no: e.target.value
+    })}
+  />
+
+  <label>Mobile Number</label>
+  <input
+    type="tel"
+    placeholder="Enter mobile number"
+    value={staffForm.mobile_number}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      mobile_number: e.target.value
+    })}
+  />
+
+  <label>Staff Category</label>
+  <select
+    value={staffForm.staff_category}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      staff_category: e.target.value
+    })}
+    required
+  >
+    <option value="Permanent">Permanent</option>
+    <option value="Temporary">Temporary</option>
+    <option value="Attached">Attached</option>
+  </select>
+
+  <label>Parent Unit / Cell</label>
+  <input
+    type="text"
+    placeholder="Enter parent unit or cell"
+    value={staffForm.parent_unit}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      parent_unit: e.target.value
+    })}
+  />
+
+  <label>Place of Posting</label>
+  <input
+    type="text"
+    placeholder="Enter place of posting"
+    value={staffForm.place_of_posting}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      place_of_posting: e.target.value
+    })}
+    required
+  />
+
+  <label>Current Status</label>
+  <select
+    value={staffForm.current_status}
+    onChange={e => setStaffForm({
+      ...staffForm,
+      current_status: e.target.value
+    })}
+    required
+  >
+    <option value="Active">Active</option>
+    <option value="Transferred">Transferred</option>
+    <option value="Returned">Returned</option>
+  </select>
+
+  <button type="submit">
+    {editingId ? "Update Staff Record" : "Save Staff Record"}
+  </button>
+
+  {editingId && (
+    <button
+      type="button"
+      className="secondary"
+      onClick={() => {
+        setEditingId(null);
+        setStaffForm({ ...emptyStaffForm });
+        setMessage("Edit cancelled");
+      }}
+    >
+      Cancel Edit
+    </button>
+  )}
+
+</form>
+          </section>
+
+        <section className="panel" style={phase5PageStyle("assignDuty")}>
+          <h2>Assign Staff Duty</h2>
+
+          <form onSubmit={assignDuty}>
+            <label>Duty Date</label>
+            <input
+              type="date"
+              value={dutyForm.duty_date}
+              onChange={e => setDutyForm(prev => ({
+                ...prev,
+                duty_date: e.target.value,
+                staff_id: ""
+              }))}
+              required
+            />
+
+            <label>Select Available Staff</label>
+            <select
+              value={dutyForm.staff_id}
+              onChange={e => setDutyForm(prev => ({
+                ...prev,
+                staff_id: e.target.value
+              }))}
+              required
+              disabled={!dutyForm.duty_date}
+            >
+              <option value="">{dutyForm.duty_date ? "Choose Available Staff" : "Select duty date first"}</option>
+              {dutyDateAvailableStaff.map(person => (
+                <option key={person.id} value={person.id}>
+                  {person.name} - {person.designation}
+                </option>
+              ))}
+            </select>
+            {!dutyForm.duty_date && (
+              <small>Select a duty date first. Only available active staff will then be listed.</small>
+            )}
+            {dutyForm.duty_date && dutyDateAvailableStaff.length === 0 && (
+              <small>No available staff for this date. Staff who are inactive, on approved leave/training, or already assigned are hidden.</small>
+            )}
+
+            <label>Duty Type</label>
+            <select
+              value={dutyForm.duty_type}
+              onChange={e => setDutyForm({
+                ...dutyForm,
+                duty_type: e.target.value
+              })}
+              required
+            >
+              <option value="General">General</option>
+              <option value="Advance">Advance</option>
+              <option value="Escort">Escort</option>
+              <option value="Static">Static</option>
+              <option value="Reserve">Reserve</option>
+              <option value="Other">Other</option>
+            </select>
+
+            <label>Duty Location (general venue/location only)</label>
+            <input
+              type="text"
+              maxLength={200}
+              placeholder="Enter duty location"
+              value={dutyForm.duty_location}
+              onChange={e => setDutyForm({
+                ...dutyForm,
+                duty_location: e.target.value
+              })}
+            />
+
+            <label>Reporting Time</label>
+            <input
+              type="time"
+              value={dutyForm.reporting_time}
+              onChange={e => setDutyForm({
+                ...dutyForm,
+                reporting_time: e.target.value
+              })}
+            />
+
+            <label>Instructions (up to 1000 characters)</label>
+            <textarea
+              rows={3}
+              maxLength={1000}
+              placeholder="Enter non-sensitive administrative instructions"
+              value={dutyForm.instructions}
+              onChange={e => setDutyForm({
+                ...dutyForm,
+                instructions: e.target.value
+              })}
+            />
+
+            <button type="submit">
+              Assign Staff
+            </button>
+          </form>
+        </section>
+
+        <section className="panel" style={phase5PageStyle("protectees")}>
+          <h2>Protectee Deployment & Multi-Staff Assignment</h2>
+          <p>Create a protectee deployment record with multiple staff assignments and vehicle details. No visit reference is required.</p>
+          <form onSubmit={createProtecteeVisit}>
+            <h3>Protectee Deployment Details</h3>
+            <label>Select from Imported Protectee List (optional)</label>
+            <select defaultValue="" onChange={e => {
+              const selected = protecteeMaster.find(item => String(item.id) === e.target.value);
+              if (selected) setProtecteeForm(prev => ({ ...prev, protectee_name: selected.protectee_name, protectee_designation: selected.designation, state_security_category: selected.state_security_category || "", delhi_security_category: selected.delhi_security_category || "" }));
+            }}>
+              <option value="">Enter details manually / choose protectee</option>
+              {protecteeMaster.map(item => <option key={item.id} value={item.id}>{item.protectee_name} – {item.designation}</option>)}
+            </select>
+            <label>Name of Protectee</label>
+            <input required maxLength={120} value={protecteeForm.protectee_name} onChange={e => updateProtecteeField("protectee_name", e.target.value)} />
+            <label>Designation</label>
+            <input required maxLength={120} value={protecteeForm.protectee_designation} onChange={e => updateProtecteeField("protectee_designation", e.target.value)} />
+            <label>Security Category – State</label>
+            <input maxLength={80} placeholder="Enter approved category or N/A" value={protecteeForm.state_security_category} onChange={e => updateProtecteeField("state_security_category", e.target.value)} />
+            <label>Security Category – Delhi</label>
+            <input maxLength={80} placeholder="Enter approved category or N/A" value={protecteeForm.delhi_security_category} onChange={e => updateProtecteeField("delhi_security_category", e.target.value)} />
+            <label>Place of Stay / General Duty Venue</label>
+            <input required maxLength={200} placeholder="General venue/place only" value={protecteeForm.stay_duty_place} onChange={e => updateProtecteeField("stay_duty_place", e.target.value)} />
+            <div className="form-grid">
+              <div><label>Arrival Date</label><input type="date" required value={protecteeForm.arrival_date} onChange={e => updateProtecteeField("arrival_date", e.target.value)} /></div>
+              <div><label>Departure Date</label><input type="date" required min={protecteeForm.arrival_date || undefined} value={protecteeForm.departure_date} onChange={e => updateProtecteeField("departure_date", e.target.value)} /></div>
+            </div>
+            <label>Administrative Notes (non-sensitive)</label>
+            <textarea rows={2} maxLength={1000} value={protecteeForm.administrative_notes} onChange={e => updateProtecteeField("administrative_notes", e.target.value)} />
+
+            <h3>Staff Deployment – Add Multiple Staff</h3>
+            {protecteeForm.staff_assignments.map((row, index) => (
+              <div className="panel" key={index}>
+                <div className="section-heading"><strong>Staff Assignment {index + 1}</strong>
+                  {protecteeForm.staff_assignments.length > 1 && <button type="button" className="secondary" onClick={() => setProtecteeForm(prev => ({ ...prev, staff_assignments: prev.staff_assignments.filter((_, i) => i !== index) }))}>Remove</button>}
+                </div>
+                <label>Select Available Staff</label>
+                <select required value={row.staff_id} onChange={e => updateProtecteeStaff(index, "staff_id", e.target.value)}>
+                  <option value="">Choose Available Staff</option>
+                  {getAvailableStaffForRange(
+                    protecteeForm.arrival_date,
+                    protecteeForm.departure_date,
+                    protecteeForm.staff_assignments.map((item, itemIndex) => itemIndex === index ? "" : item.staff_id),
+                    row.staff_id
+                  ).map(person => <option key={person.id} value={person.id}>{person.name} – {person.designation} ({person.pis_no || person.belt_number || person.id})</option>)}
+                </select>
+                {(!protecteeForm.arrival_date || !protecteeForm.departure_date) && <small>Select arrival and departure dates to see staff available for the complete deployment period.</small>}
+                {protecteeForm.arrival_date && protecteeForm.departure_date && getAvailableStaffForRange(protecteeForm.arrival_date, protecteeForm.departure_date, protecteeForm.staff_assignments.map((item, itemIndex) => itemIndex === index ? "" : item.staff_id), row.staff_id).length === 0 && <small>No available staff for this period. Staff with inactive status, approved leave/training, or an overlapping assignment are hidden.</small>}
+                <label>Type of Duty</label>
+                <select required value={row.duty_type} onChange={e => updateProtecteeStaff(index, "duty_type", e.target.value)}>
+                  { ["PSO", "LO", "Escort Car", "CDO", "Screening Duty", "Armed Guard", "AS Check", "BP Car", "Jammer Car", "Pilot Car", "Other"].map(type => <option key={type}>{type}</option>)}
+                </select>
+                <label>Staff Duty Place / General Venue</label>
+                <input maxLength={200} value={row.duty_location} onChange={e => updateProtecteeStaff(index, "duty_location", e.target.value)} />
+                <label>Reporting Time</label>
+                <input type="time" value={row.reporting_time} onChange={e => updateProtecteeStaff(index, "reporting_time", e.target.value)} />
+                <label>Administrative Assignment Notes</label>
+                <textarea rows={2} maxLength={1000} value={row.assignment_notes} onChange={e => updateProtecteeStaff(index, "assignment_notes", e.target.value)} />
+              </div>
+            ))}
+            <button type="button" className="secondary" onClick={() => setProtecteeForm(prev => ({ ...prev, staff_assignments: [...prev.staff_assignments, { staff_id: "", duty_type: "PSO", duty_location: "", reporting_time: "", assignment_notes: "" }] }))}>+ Add Another Staff Member</button>
+
+            <h3>Vehicles Deployed (Optional – Multiple Vehicles)</h3>
+            {protecteeForm.vehicles.map((row, index) => (
+              <div className="panel" key={index}>
+                <div className="section-heading"><strong>Vehicle {index + 1}</strong><button type="button" className="secondary" onClick={() => setProtecteeForm(prev => ({ ...prev, vehicles: prev.vehicles.filter((_, i) => i !== index) }))}>Remove</button></div>
+                <label>Select from Vehicle Master List (optional)</label>
+                <select defaultValue="" onChange={e => {
+                  const selected = vehicleMaster.find(item => String(item.id) === e.target.value);
+                  if (selected) setProtecteeForm(prev => ({ ...prev, vehicles: prev.vehicles.map((v, i) => i === index ? { ...v, vehicle_type: selected.vehicle_type, registration_no: selected.registration_no, make_model: selected.make_model || "" } : v) }));
+                }}>
+                  <option value="">Enter vehicle manually / choose vehicle</option>
+                  {vehicleMaster.map(item => <option key={item.id} value={item.id}>{item.registration_no} – {item.vehicle_type}</option>)}
+                </select>
+                <label>Vehicle Type</label>
+                <select required value={row.vehicle_type} onChange={e => updateProtecteeVehicle(index, "vehicle_type", e.target.value)}>{["Escort Car", "BP Car", "Jammer Car", "Pilot Car", "Other"].map(type => <option key={type}>{type}</option>)}</select>
+                <label>Vehicle Registration Number</label><input maxLength={30} value={row.registration_no} onChange={e => updateProtecteeVehicle(index, "registration_no", e.target.value)} />
+                <label>Make / Model</label><input maxLength={100} value={row.make_model} onChange={e => updateProtecteeVehicle(index, "make_model", e.target.value)} />
+                <label>Select Driver (optional)</label>
+                <select value={row.assigned_driver} onChange={e => updateProtecteeVehicle(index, "assigned_driver", e.target.value)}>
+                  <option value="">Select driver / enter below</option>
+                  {driverMaster.map(item => <option key={item.id} value={item.driver_name}>{item.driver_name}{item.mobile_number ? ` – ${item.mobile_number}` : ""}</option>)}
+                </select>
+                <label>Assigned Driver (if not in list)</label><input maxLength={120} value={row.assigned_driver} onChange={e => updateProtecteeVehicle(index, "assigned_driver", e.target.value)} />
+                <label>Vehicle Notes (non-sensitive)</label><textarea rows={2} maxLength={500} value={row.vehicle_notes} onChange={e => updateProtecteeVehicle(index, "vehicle_notes", e.target.value)} />
+              </div>
+            ))}
+            <button type="button" className="secondary" onClick={() => setProtecteeForm(prev => ({ ...prev, vehicles: [...prev.vehicles, { vehicle_type: "Escort Car", registration_no: "", make_model: "", assigned_driver: "", vehicle_notes: "" }] }))}>+ Add Vehicle</button>
+            <button type="submit">Save Protectee Visit & All Deployments</button>
+          </form>
+        </section>
+
+        <section className="panel" style={phase5PageStyle("protectees")}>
+          <div className="section-heading">
+            <h2>Protectee Deployment Records</h2>
+            <button type="button" onClick={exportProtecteeReportsToExcel}>Export Protectee Reports to Excel</button>
+          </div>
+          {protecteeVisits.length === 0 ? <p>No protectee visit records available.</p> : protecteeVisits.map(visit => (
+            <div className="panel" key={visit.id}>
+              <div className="section-heading">
+                <h3>{visit.protectee_name} – {visit.protectee_designation}</h3>
+                <button type="button" className="secondary" onClick={() => printProtecteeDeploymentOrder(visit)}>Print Deployment Order</button>
+              </div>
+              <p><strong>Arrival:</strong> {visit.arrival_date} | <strong>Departure:</strong> {visit.departure_date}</p>
+              <p><strong>State Category:</strong> {visit.state_security_category || "Not entered"} | <strong>Delhi Category:</strong> {visit.delhi_security_category || "Not entered"}</p>
+              <p><strong>Stay / Duty Place:</strong> {visit.stay_duty_place}</p>
+              <h4>Staff Assignments ({visit.staff_assignments.length})</h4>
+              <div className="table-wrap"><table><thead><tr><th>Staff</th><th>Designation</th><th>Belt No.</th><th>PIS No.</th><th>Mobile No.</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th><th>Action</th></tr></thead><tbody>{visit.staff_assignments.map(a => <tr key={a.id}><td>{a.name}</td><td>{a.designation}</td><td>{getStaffInfo(a).belt_number || "—"}</td><td>{getStaffInfo(a).pis_no || "—"}</td><td>{getStaffInfo(a).mobile_number || "—"}</td><td>{a.duty_type}</td><td>{a.duty_location || "—"}</td><td>{a.reporting_time || "—"}</td><td>{a.duty_status}</td><td>{a.duty_status === "Assigned" && <div className="actions"><button type="button" onClick={() => updateProtecteeAssignmentStatus(a.id, "Completed")}>Complete</button><button type="button" className="cancel" onClick={() => updateProtecteeAssignmentStatus(a.id, "Cancelled")}>Cancel</button></div>}</td></tr>)}</tbody></table></div>
+              <h4>Vehicles ({visit.vehicles.length})</h4>
+              {visit.vehicles.length === 0 ? <p>No vehicle details recorded.</p> : <div className="table-wrap"><table><thead><tr><th>Type</th><th>Registration</th><th>Make / Model</th><th>Assigned Driver</th></tr></thead><tbody>{visit.vehicles.map(v => <tr key={v.id}><td>{v.vehicle_type}</td><td>{v.registration_no || "—"}</td><td>{v.make_model || "—"}</td><td>{v.assigned_driver || "—"}</td></tr>)}</tbody></table></div>}
+            </div>
+          ))}
+        </section>
+
+        {isAdmin && (
+          <section className="panel" style={phase5PageStyle("officers")}>
+            <h2>Create Officer Account</h2>
+
+            <form onSubmit={createOfficer}>
+              <label>Officer Username</label>
+
+              <input
+                value={officerForm.username}
+                onChange={e => setOfficerForm({
+                  ...officerForm,
+                  username: e.target.value
+                })}
+                minLength="3"
+                required
+              />
+
+              <label>Temporary Password</label>
+
+              <input
+                type="password"
+                value={officerForm.password}
+                onChange={e => setOfficerForm({
+                  ...officerForm,
+                  password: e.target.value
+                })}
+                minLength="12"
+                required
+              />
+
+              <button type="submit">
+                Create Officer
+              </button>
+            </form>
+          </section>
+        )}
+
+      </div>
+
+{activePage === "leave" && (
+  <section className="panel">
+    <div className="section-heading">
+      <h2>Leave & Staff Availability</h2>
+      <button
+        type="button"
+        className="secondary"
+        onClick={loadData}
+      >
+        Refresh
+      </button>
+    </div>
+
+    <p>
+      Submit leave, training or other availability requests.
+      Requests remain pending until reviewed by an administrator.
+    </p>
+
+    <form onSubmit={submitAvailability}>
+      <label>Select Staff</label>
+      <select
+        value={availabilityForm.staff_id}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            staff_id: e.target.value
+          })
+        }
+        required
+      >
+        <option value="">Choose Staff</option>
+        {staff.map(person => (
+          <option key={person.id} value={person.id}>
+            {person.name} - {person.designation}
+          </option>
+        ))}
+      </select>
+
+      <label>Availability Type</label>
+      <select
+        value={availabilityForm.availability_type}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            availability_type: e.target.value
+          })
+        }
+        required
+      >
+        <option>Casual Leave</option>
+        <option>Earned Leave</option>
+        <option>Medical Leave</option>
+        <option>Child Care Leave (CCL)</option>
+        <option>Training</option>
+        <option>Other Leave</option>
+        <option>Official Duty</option>
+        <option>Weekly Off / Holiday</option>
+      </select>
+
+      <label>Start Date</label>
+      <input
+        type="date"
+        value={availabilityForm.start_date}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            start_date: e.target.value
+          })
+        }
+        required
+      />
+
+      <label>End Date</label>
+      <input
+        type="date"
+        value={availabilityForm.end_date}
+        min={availabilityForm.start_date || undefined}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            end_date: e.target.value
+          })
+        }
+        required
+      />
+
+      <label>Remarks (optional)</label>
+      <textarea
+        value={availabilityForm.remarks}
+        maxLength={500}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            remarks: e.target.value
+          })
+        }
+      />
+
+      <label>Reference Number (optional)</label>
+      <input
+        value={availabilityForm.reference_no}
+        maxLength={80}
+        onChange={e =>
+          setAvailabilityForm({
+            ...availabilityForm,
+            reference_no: e.target.value
+          })
+        }
+      />
+
+      <button type="submit">Submit Request</button>
+    </form>
+
+    <h3>Availability Requests</h3>
+
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Staff</th>
+            <th>Type</th>
+            <th>From</th>
+            <th>To</th>
+            <th>Status</th>
+            <th>Remarks</th>
+            {isAdmin && <th>Review</th>}
+          </tr>
+        </thead>
+
+        <tbody>
+          {availabilityRecords.map(record => (
+            <tr key={record.id}>
+              <td>{record.staff_name}</td>
+              <td>{record.availability_type}</td>
+              <td>{record.start_date}</td>
+              <td>{record.end_date}</td>
+              <td>{record.approval_status}</td>
+              <td>{record.remarks || "—"}</td>
+
+              {isAdmin && (
+                <td>
+                  {record.approval_status === "Pending" ? (
+                    <div className="actions">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reviewAvailability(record.id, "Approved")
+                        }
+                      >
+                        Approve
+                      </button>
+
+                      <button
+                        type="button"
+                        className="cancel"
+                        onClick={() =>
+                          reviewAvailability(record.id, "Rejected")
+                        }
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+              )}
+            </tr>
+          ))}
+
+          {availabilityRecords.length === 0 && (
+            <tr>
+              <td colSpan={isAdmin ? 7 : 6}>
+                No availability requests found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  </section>
+)}
+
+      <section className="panel" style={phase5PageStyle("staff")}>
+        <h2>Staff Directory</h2>
+
+<div className="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Serial No.</th>
+        <th>Name</th>
+        <th>Designation</th>
+        <th>Belt Number</th>
+        <th>PIS No.</th>
+        <th>Mobile Number</th>
+        <th>Staff Category</th>
+        <th>Parent Unit / Cell</th>
+        <th>Place of Posting</th>
+        <th>Current Status</th>
+        {isAdmin && <th>Action</th>}
+      </tr>
+    </thead>
+
+    <tbody>
+      {staff.map(person => (
+        <tr key={person.id}>
+          <td>{person.serial_no || "-"}</td>
+          <td>{person.name || "-"}</td>
+          <td>{person.designation || "-"}</td>
+          <td>{person.belt_number || "-"}</td>
+          <td>{person.pis_no || "-"}</td>
+          <td>{person.mobile_number || "-"}</td>
+          <td>{person.staff_category || "-"}</td>
+          <td>{person.parent_unit || "-"}</td>
+          <td>{person.place_of_posting || "-"}</td>
+          <td>{person.current_status || "-"}</td>
+
+          {isAdmin && (
+            <td>
+              <button
+                type="button"
+                onClick={() => editStaff(person)}
+              >
+                Edit
+              </button>
+            </td>
+          )}
+        </tr>
+      ))}
+
+      {staff.length === 0 && (
+        <tr>
+          <td colSpan={isAdmin ? 11 : 10}>
+            No staff records available
+          </td>
+        </tr>
+      )}
+    </tbody>
+  </table>
+</div>
+
+      </section>
+
+      <section className="panel print-section" style={phase5PageStyle("reports")}>
+  <h2>Staff Deployment Report</h2>
+<button type="button" onClick={exportToExcel}>
+  Export to Excel
+</button>
+<button
+  type="button"
+  className="secondary"
+  onClick={() => window.print()}
+>
+  Print Deployment Report
+</button>
+  <div className="search-box">
+    <input
+      type="text"
+      placeholder="Search staff, designation, date or status..."
+      value={deploymentSearch}
+      onChange={e => setDeploymentSearch(e.target.value)}
+    />
+
+    <button
+      type="button"
+      className="secondary"
+      onClick={() => setDeploymentSearch("")}
+    >
+      Clear Search
+    </button>
+  </div>
+
+  <p>
+    Showing {filteredDeployments.length} of {deployments.length} deployments
+  </p>
+
+  <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Staff</th>
+                <th>Designation</th>
+                <th>Belt No.</th>
+                <th>PIS No.</th>
+                <th>Mobile No.</th>
+                <th>Date</th>
+                <th>Duty Type</th>
+                <th>Location</th>
+                <th>Reporting Time</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {filteredDeployments.map(duty => (
+                <tr key={duty.id}>
+                  <td>{duty.name}</td>
+                  <td>{duty.designation}</td>
+                  <td>{getStaffInfo(duty).belt_number || "—"}</td>
+                  <td>{getStaffInfo(duty).pis_no || "—"}</td>
+                  <td>{getStaffInfo(duty).mobile_number || "—"}</td>
+                  <td>{duty.duty_date}</td>
+                  <td>{duty.duty_type || "General"}</td>
+                  <td>{duty.duty_location || "—"}</td>
+                  <td>{duty.reporting_time || "—"}</td>
+                  <td>
+                    <span className={
+                      "status " + duty.duty_status.toLowerCase()
+                    }>
+                      {duty.duty_status}
+                    </span>
+                  </td>
+
+                  <td>
+                    {duty.duty_status === "Assigned" && (
+                      <div className="actions">
+                        <button
+                          onClick={() => updateStatus(
+                            duty.id,
+                            "Completed"
+                          )}
+                        >
+                          Complete
+                        </button>
+
+                        <button
+                          className="cancel"
+                          onClick={() => updateStatus(
+                            duty.id,
+                            "Cancelled"
+                          )}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+
+              {filteredDeployments.length === 0 && (
+                <tr>
+                  <td colSpan={11}>
+                    {deployments.length === 0
+                      ? "No deployment records available"
+                      : "No matching deployments found"}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="panel" style={phase5PageStyle("protecteeMaster")}>
+        <h2>Protectee Master List – Excel Import</h2>
+        <p>Import the reusable protectee list. Required columns: protectee_name, designation. Optional: state_security_category, delhi_security_category.</p>
+        <button type="button" className="secondary" onClick={() => downloadImportTemplate("protectees")}>Download Excel Template</button>
+        <label>Choose Protectee Excel File</label>
+        <input type="file" accept=".xlsx,.xls" disabled={masterImportBusy} onChange={e => importMasterFile(e, "/protectee-master/import", "protectee list")} />
+        <div className="table-wrap"><table><thead><tr><th>Protectee</th><th>Designation</th><th>State Category</th><th>Delhi Category</th></tr></thead><tbody>
+          {protecteeMaster.map(item => <tr key={item.id}><td>{item.protectee_name}</td><td>{item.designation}</td><td>{item.state_security_category || "—"}</td><td>{item.delhi_security_category || "—"}</td></tr>)}
+          {!protecteeMaster.length && <tr><td colSpan={4}>No protectee master records imported.</td></tr>}
+        </tbody></table></div>
+      </section>
+
+      <section className="panel" style={phase5PageStyle("vehicles")}>
+        <h2>Vehicle Master List – Excel Import</h2>
+        <p>Required columns: vehicle_type, registration_no. Optional: make_model. Registration number is used to update an existing vehicle.</p>
+        <button type="button" className="secondary" onClick={() => downloadImportTemplate("vehicles")}>Download Excel Template</button>
+        <label>Choose Vehicle Excel File</label>
+        <input type="file" accept=".xlsx,.xls" disabled={masterImportBusy} onChange={e => importMasterFile(e, "/vehicle-master/import", "vehicle list")} />
+        <div className="table-wrap"><table><thead><tr><th>Type</th><th>Registration</th><th>Make / Model</th></tr></thead><tbody>
+          {vehicleMaster.map(item => <tr key={item.id}><td>{item.vehicle_type}</td><td>{item.registration_no}</td><td>{item.make_model || "—"}</td></tr>)}
+          {!vehicleMaster.length && <tr><td colSpan={3}>No vehicle master records imported.</td></tr>}
+        </tbody></table></div>
+      </section>
+
+      <section className="panel" style={phase5PageStyle("drivers")}>
+        <h2>Driver Master List – Excel Import</h2>
+        <p>Required column: driver_name. Optional: mobile_number, licence_number.</p>
+        <button type="button" className="secondary" onClick={() => downloadImportTemplate("drivers")}>Download Excel Template</button>
+        <label>Choose Driver Excel File</label>
+        <input type="file" accept=".xlsx,.xls" disabled={masterImportBusy} onChange={e => importMasterFile(e, "/driver-master/import", "driver list")} />
+        <div className="table-wrap"><table><thead><tr><th>Driver</th><th>Mobile</th><th>Licence Number</th></tr></thead><tbody>
+          {driverMaster.map(item => <tr key={item.id}><td>{item.driver_name}</td><td>{item.mobile_number || "—"}</td><td>{item.licence_number || "—"}</td></tr>)}
+          {!driverMaster.length && <tr><td colSpan={3}>No driver master records imported.</td></tr>}
+        </tbody></table></div>
+      </section>
+
+    </div>
+  );
+}
+export default App;
