@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import "./App.css";
 
@@ -90,6 +90,47 @@ function printStaffStatement({ from, to, profile, visits, deployments }) {
   body += `<div class="sign"><div>Signature of Staff</div><div>Approved By</div></div>`;
   return stmtOpen("Personal Duty Statement", body);
 }
+// Password box with a Show / Hide (eye) toggle. Drop-in replacement for a normal password input.
+function PasswordInput({ style, ...props }) {
+  const [show, setShow] = useState(false);
+  const [gap, setGap] = useState(null);
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (ref.current) {
+      const cs = window.getComputedStyle(ref.current);
+      setGap({ top: cs.marginTop, bottom: cs.marginBottom });
+    }
+  }, []);
+  const eye = (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" /><circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+  const eyeOff = (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17.94 17.94A10.9 10.9 0 0 1 12 19C5 19 1 12 1 12a18.6 18.6 0 0 1 5.06-5.94M9.9 4.24A10.9 10.9 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" />
+    </svg>
+  );
+  return (
+    <span style={{ position: "relative", display: "block", width: "100%", marginTop: gap?.top, marginBottom: gap?.bottom }}>
+      <input
+        {...props}
+        ref={ref}
+        type={show ? "text" : "password"}
+        style={{ ...style, width: "100%", boxSizing: "border-box", paddingRight: 44, ...(gap ? { margin: 0 } : {}) }}
+      />
+      <button
+        type="button"
+        onClick={() => setShow(v => !v)}
+        aria-label={show ? "Hide password" : "Show password"}
+        title={show ? "Hide password" : "Show password"}
+        style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", width: 32, height: 32, minWidth: 0, margin: 0, padding: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "transparent", border: 0, boxShadow: "none", borderRadius: 6, color: "#64748b", cursor: "pointer" }}
+      >
+        {show ? eyeOff : eye}
+      </button>
+    </span>
+  );
+}
 function D3Count({ value }) {
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -161,6 +202,14 @@ const [deploymentSearch, setDeploymentSearch] = useState("");
   const [stmtFrom, setStmtFrom] = useState(getLocalDateString());
   const [stmtTo, setStmtTo] = useState(getLocalDateString());
   const [stmtScope, setStmtScope] = useState("all");
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState({ t: "", m: "" });
+  const [pwForm, setPwForm] = useState({ current: "", next: "", confirm: "" });
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotForm, setForgotForm] = useState({ pis_no: "", mobile_number: "", new_password: "", confirm: "" });
+  const [d3ShowAll, setD3ShowAll] = useState(false);
+  const [officerReset, setOfficerReset] = useState(null);
 
   
 const emptyStaffForm = {
@@ -270,34 +319,63 @@ const [importBusy, setImportBusy] = useState(false);
       setMessage(error.message);
     }
   }
-
   
 async function loadData() {
-  try {
-    const [staffData, dutyData, availabilityData, protecteeData, protecteeMasterData, vehicleMasterData, driverMasterData] =
-      await Promise.all([
-        api("/staff-directory"),
-        api("/deployments"),
-        api("/staff-availability"),
-        api("/protectee-visits"),
-        api("/protectee-master"),
-        api("/vehicle-master"),
-        api("/driver-master")
-      ]);
+  setMessage("Loading application records...");
 
-    setStaff(Array.isArray(staffData) ? staffData : []);
-    setDeployments(Array.isArray(dutyData) ? dutyData : []);
-    setProtecteeVisits(Array.isArray(protecteeData) ? protecteeData : []);
-    setProtecteeMaster(Array.isArray(protecteeMasterData) ? protecteeMasterData : []);
-    setVehicleMaster(Array.isArray(vehicleMasterData) ? vehicleMasterData : []);
-    setDriverMaster(Array.isArray(driverMasterData) ? driverMasterData : []);
-    setAvailabilityRecords(
-      Array.isArray(availabilityData) ? availabilityData : []
-    );
+  const getArray = (data, keys = []) => {
+    if (Array.isArray(data)) return data;
 
-  } catch (error) {
-    setMessage(error.message);
-  }
+    for (const key of keys) {
+      if (Array.isArray(data?.[key])) return data[key];
+    }
+
+    if (Array.isArray(data?.data)) return data.data;
+
+    return [];
+  };
+
+  const requests = [
+    { key: "staff", endpoint: "/staff-directory", fields: ["staff", "records"] },
+    { key: "duties", endpoint: "/deployments", fields: ["deployments", "records"] },
+    { key: "availability", endpoint: "/staff-availability", fields: ["availability", "records"] },
+    { key: "visits", endpoint: "/protectee-visits", fields: ["visits", "records"] },
+    { key: "protectees", endpoint: "/protectee-master", fields: ["protectees", "records"] },
+    { key: "vehicles", endpoint: "/vehicle-master", fields: ["vehicles", "records"] },
+    { key: "drivers", endpoint: "/driver-master", fields: ["drivers", "records"] }
+  ];
+
+  const results = await Promise.allSettled(
+    requests.map(item => api(item.endpoint))
+  );
+
+  const loaded = {};
+  const errors = [];
+
+  results.forEach((result, index) => {
+    const item = requests[index];
+
+    if (result.status === "fulfilled") {
+      loaded[item.key] = getArray(result.value, item.fields);
+    } else {
+      loaded[item.key] = [];
+      errors.push(`${item.key}: ${result.reason.message}`);
+    }
+  });
+
+  setStaff(loaded.staff);
+  setDeployments(loaded.duties);
+  setAvailabilityRecords(loaded.availability);
+  setProtecteeVisits(loaded.visits);
+  setProtecteeMaster(loaded.protectees);
+  setVehicleMaster(loaded.vehicles);
+  setDriverMaster(loaded.drivers);
+
+  setMessage(
+    errors.length
+      ? "Some records could not load: " + errors.join(" | ")
+      : "All application records loaded successfully."
+  );
 }
 
 async function loadAuditLogs() {
@@ -341,26 +419,24 @@ async function changeOfficerStatus(id, isActive) {
 }
 
 // RESET OFFICER PASSWORD
-async function resetOfficerPassword(id) {
-  const newPassword = window.prompt(
-    "Enter a new temporary password (minimum 12 characters):"
-  );
+function resetOfficerPassword(id) {
+  setOfficerReset({ id, pw: "" });
+}
 
-  if (newPassword === null) return;
-
-  if (newPassword.length < 12 || newPassword.length > 200) {
+async function submitOfficerReset(e) {
+  e.preventDefault();
+  const { id, pw } = officerReset;
+  if (pw.length < 12 || pw.length > 200) {
     setMessage("Password must contain between 12 and 200 characters.");
     return;
   }
-
-  if (!window.confirm("Confirm this password reset?")) return;
-
+  
   try {
     await api(`/users/${id}/password`, {
       method: "PATCH",
-      body: JSON.stringify({ password: newPassword })
+      body: JSON.stringify({ password: pw })
     });
-
+    setOfficerReset(null);
     setMessage("Officer password reset successfully.");
   } catch (error) {
     setMessage(error.message);
@@ -418,6 +494,78 @@ if (!active) return;
     } catch (error) {
       setMyData({ staff: null, deployments: [], visits: [] });
       setMessage(error.message || "Could not load your deployment details");
+    }
+  }
+
+  // Open a page from a dashboard icon / card (runs the same loaders as the page menu).
+  function goPage(page) {
+    handlePageChange({ target: { value: page } });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // Change password for any logged-in user (staff, officer, admin)
+  function openPasswordDialog() {
+    setPwForm({ current: "", next: "", confirm: "" });
+    setPwMsg({ t: "", m: "" });
+    setPwOpen(true);
+  }
+
+  async function submitPasswordChange(e) {
+    e.preventDefault();
+    const isStaff = user?.role === "staff";
+    const min = isStaff ? 8 : 12;
+    if (pwForm.next.length < min) return setPwMsg({ t: "err", m: `New password must be at least ${min} characters.` });
+    if (pwForm.next !== pwForm.confirm) return setPwMsg({ t: "err", m: "New password and confirmation do not match." });
+    if (pwForm.next === pwForm.current) return setPwMsg({ t: "err", m: "New password must be different from the current password." });
+    setPwBusy(true);
+    try {
+      const data = await api(isStaff ? "/my-password" : "/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: pwForm.current, new_password: pwForm.next })
+      });
+      setPwForm({ current: "", next: "", confirm: "" });
+      setPwMsg({ t: "ok", m: data.message || "Password changed successfully." });
+    } catch (error) {
+      setPwMsg({ t: "err", m: error.message });
+    } finally {
+      setPwBusy(false);
+    }
+  }
+
+  // Staff forgot password: PIS No. + registered mobile number
+  async function submitForgotPassword(e) {
+    e.preventDefault();
+    setMessage("");
+    if (forgotForm.new_password.length < 8) return setMessage("New password must be at least 8 characters.");
+    if (forgotForm.new_password !== forgotForm.confirm) return setMessage("New password and confirmation do not match.");
+    try {
+      const response = await fetch(`${API}/staff-forgot-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pis_no: forgotForm.pis_no.trim(),
+          mobile_number: forgotForm.mobile_number.trim(),
+          new_password: forgotForm.new_password
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to reset password");
+      setForgotForm({ pis_no: "", mobile_number: "", new_password: "", confirm: "" });
+      setForgotOpen(false);
+      setMessage("Password changed successfully. Please log in with your new password.");
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }
+
+  // Admin: reset a staff member's password back to their PIS No.
+  async function resetStaffPassword(person) {
+    if (!window.confirm(`Reset the login password of ${person.name} back to the PIS No.?`)) return;
+    try {
+      const data = await api(`/staff/${person.id}/reset-password`, { method: "POST" });
+      setMessage(data.message || "Staff password reset.");
+    } catch (error) {
+      setMessage(error.message);
     }
   }
 
@@ -1200,16 +1348,40 @@ async function commitStaffImport() {
 
           <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
             <button type="button" className={loginMode === "officer" ? "" : "secondary"} style={{ flex: 1 }}
-              onClick={() => { setLoginMode("officer"); setLogin({ username: "", password: "" }); setMessage(""); }}>Officer Login</button>
+              onClick={() => { setLoginMode("officer"); setForgotOpen(false); setLogin({ username: "", password: "" }); setMessage(""); }}>Officer Login</button>
             <button type="button" className={loginMode === "staff" ? "" : "secondary"} style={{ flex: 1 }}
-              onClick={() => { setLoginMode("staff"); setLogin({ username: "", password: "" }); setMessage(""); }}>Staff Login (PIS No.)</button>
+              onClick={() => { setLoginMode("staff"); setForgotOpen(false); setLogin({ username: "", password: "" }); setMessage(""); }}>Staff Login (PIS No.)</button>
           </div>
 
           {message && (
             <div className="message">{message}</div>
           )}
 
-          <form onSubmit={loginUser}>
+          {forgotOpen ? (
+            loginMode === "staff" ? (
+              <form onSubmit={submitForgotPassword}>
+                <label>PIS No.</label>
+                <input value={forgotForm.pis_no} inputMode="numeric" required
+                  onChange={e => setForgotForm({ ...forgotForm, pis_no: e.target.value })} />
+                <label>Registered Mobile No.</label>
+                <input value={forgotForm.mobile_number} inputMode="tel" placeholder="Mobile number saved in the staff directory" required
+                  onChange={e => setForgotForm({ ...forgotForm, mobile_number: e.target.value })} />
+                <label>New Password (minimum 8 characters)</label>
+                <PasswordInput value={forgotForm.new_password} required
+                  onChange={e => setForgotForm({ ...forgotForm, new_password: e.target.value })} />
+                <label>Confirm New Password</label>
+                <PasswordInput value={forgotForm.confirm} required
+                  onChange={e => setForgotForm({ ...forgotForm, confirm: e.target.value })} />
+                <button type="submit">Reset Password</button>
+              </form>
+            ) : (
+              <div className="message">
+                Officers: please ask the Administrator to reset your password
+                (Officer Management → Reset Password), then change it after you log in.
+              </div>
+            )
+          ) : (
+            <form onSubmit={loginUser}>
             <label>{loginMode === "staff" ? "Login ID (PIS No.)" : "Username"}</label>
 
             <input
@@ -1225,8 +1397,7 @@ async function commitStaffImport() {
 
             <label>Password</label>
 
-            <input
-              type="password"
+            <PasswordInput
               value={login.password}
               placeholder={loginMode === "staff" ? "Your PIS No. (default password)" : ""}
               onChange={e => setLogin({
@@ -1238,6 +1409,11 @@ async function commitStaffImport() {
 
             <button type="submit">Login</button>
           </form>
+          )}
+          <button type="button" onClick={() => { setForgotOpen(!forgotOpen); setMessage(""); }}
+            style={{ background: "none", border: 0, boxShadow: "none", color: "#2563eb", textDecoration: "underline", cursor: "pointer", marginTop: 10, padding: 0, fontSize: 14 }}>
+            {forgotOpen ? "← Back to login" : "Forgot password?"}
+          </button>
 
           <small>{loginMode === "staff" ? "Staff: Login ID and password are both your PIS No. to view your deployments." : "Authorized users only"}</small>
         </div>
@@ -1245,6 +1421,64 @@ async function commitStaffImport() {
     );
   }
 
+
+  const changePasswordModal = pwOpen ? (
+    <div className="pw-overlay" onClick={() => setPwOpen(false)}>
+      <style>{`
+.pw-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.65);backdrop-filter:blur(4px)}
+.pw-box{width:100%;max-width:400px;padding:22px;border-radius:18px;background:#fff;color:#111827;box-shadow:0 30px 60px rgba(0,0,0,.5);font-family:"Segoe UI",system-ui,Arial,sans-serif}
+.pw-box h3{margin:0 0 4px}.pw-box p{margin:0 0 12px;color:#4b5563;font-size:13px}
+.pw-box label{display:block;margin:10px 0 4px;font-size:13px;font-weight:600}
+.pw-box input{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px}
+.pw-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+.pw-actions button{padding:9px 16px;border-radius:8px;border:0;cursor:pointer;font-weight:700}
+.pw-actions .go{background:#1d4ed8;color:#fff}.pw-actions .no{background:#e5e7eb;color:#111827}
+.pw-msg{padding:8px 10px;border-radius:8px;font-size:13px;margin-bottom:6px}.pw-msg.ok{background:#dcfce7;color:#166534}.pw-msg.err{background:#fee2e2;color:#991b1b}
+`}</style>
+      <form className="pw-box" onClick={e => e.stopPropagation()} onSubmit={submitPasswordChange}>
+        <h3>Change Password</h3>
+        <p>Logged in as <b>{user.name || user.username}</b> ({user.role}).</p>
+        {pwMsg.m && <div className={"pw-msg " + pwMsg.t}>{pwMsg.m}</div>}
+        <label>Current password</label>
+        <PasswordInput value={pwForm.current} required autoComplete="current-password" onChange={e => setPwForm({ ...pwForm, current: e.target.value })} />
+        <label>New password (minimum {user.role === "staff" ? 8 : 12} characters)</label>
+        <PasswordInput value={pwForm.next} required autoComplete="new-password" onChange={e => setPwForm({ ...pwForm, next: e.target.value })} />
+        <label>Confirm new password</label>
+        <PasswordInput value={pwForm.confirm} required autoComplete="new-password" onChange={e => setPwForm({ ...pwForm, confirm: e.target.value })} />
+        <div className="pw-actions">
+          <button type="button" className="no" onClick={() => setPwOpen(false)}>Close</button>
+          <button type="submit" className="go" disabled={pwBusy}>{pwBusy ? "Saving…" : "Change Password"}</button>
+        </div>
+      </form>
+    </div>
+  ) : null;
+
+  const officerResetModal = officerReset ? (
+    <div className="pw-overlay" onClick={() => setOfficerReset(null)}>
+      <style>{`
+.pw-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,23,.65);backdrop-filter:blur(4px)}
+.pw-box{width:100%;max-width:400px;padding:22px;border-radius:18px;background:#fff;color:#111827;box-shadow:0 30px 60px rgba(0,0,0,.5);font-family:"Segoe UI",system-ui,Arial,sans-serif}
+.pw-box h3{margin:0 0 4px}.pw-box p{margin:0 0 12px;color:#4b5563;font-size:13px}
+.pw-box label{display:block;margin:10px 0 4px;font-size:13px;font-weight:600}
+.pw-box input{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px}
+.pw-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+.pw-actions button{padding:9px 16px;border-radius:8px;border:0;cursor:pointer;font-weight:700}
+.pw-actions .go{background:#1d4ed8;color:#fff}.pw-actions .no{background:#e5e7eb;color:#111827}
+.pw-msg{padding:8px 10px;border-radius:8px;font-size:13px;margin-bottom:6px}.pw-msg.ok{background:#dcfce7;color:#166534}.pw-msg.err{background:#fee2e2;color:#991b1b}
+`}</style>
+      <form className="pw-box" onClick={e => e.stopPropagation()} onSubmit={submitOfficerReset}>
+        <h3>Reset Officer Password</h3>
+        <p>Enter a new temporary password (minimum 12 characters). Ask the officer to change it after logging in.</p>
+        <label>New temporary password</label>
+        <PasswordInput value={officerReset.pw} required minLength={12} autoComplete="new-password"
+          onChange={e => setOfficerReset({ ...officerReset, pw: e.target.value })} />
+        <div className="pw-actions">
+          <button type="button" className="no" onClick={() => setOfficerReset(null)}>Cancel</button>
+          <button type="submit" className="go">Reset Password</button>
+        </div>
+      </form>
+    </div>
+  ) : null;
 
   if (user.role === "staff") {
     const today = getLocalDateString();
@@ -1259,6 +1493,7 @@ async function commitStaffImport() {
     const printMine = () => { if (!printStaffStatement({ from: stmtFrom, to: stmtTo, profile: prof, visits: m.visits, deployments: m.deployments })) setMessage("Pop-up blocked. Allow pop-ups to print."); };
     return (
       <div className="sp-wrap">
+        {changePasswordModal}
         <style>{`
 .sp-wrap{min-height:100vh;padding:22px;color:#e8eefc;font-family:"Segoe UI",system-ui,Arial,sans-serif;background:radial-gradient(1000px 500px at 5% -10%,#1d4ed8 0%,transparent 60%),radial-gradient(800px 480px at 100% 0%,#9a3412 0%,transparent 55%),linear-gradient(160deg,#070d22,#0a1430 55%,#050914)}
 .sp-wrap *{box-sizing:border-box}.sp-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}
@@ -1289,6 +1524,7 @@ async function commitStaffImport() {
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <span>{prof.name || prof.username}</span>
             <button className="sp-btn alt" onClick={() => loadMyDeployments(user)}>Refresh</button>
+            <button className="sp-btn alt" onClick={openPasswordDialog}>Change Password</button>
             <button className="sp-btn" onClick={logout}>Logout</button>
           </div>
         </div>
@@ -1369,11 +1605,11 @@ async function commitStaffImport() {
     : `conic-gradient(#38bdf8 0 ${d3Pct(assignedCount)}%, #34d399 ${d3Pct(assignedCount)}% ${d3Pct(assignedCount) + d3Pct(completedDateCount)}%, #fb7185 ${d3Pct(assignedCount) + d3Pct(completedDateCount)}% 100%)`;
   const d3Utilisation = totalStaff ? Math.round((assignedCount / totalStaff) * 100) : 0;
   const d3Kpis = [
-    { label: "Total Staff", value: totalStaff, icon: "👮", tone: "blue" },
-    { label: "Deployments Today", value: totalDateAssignments, icon: "📋", tone: "violet" },
-    { label: "Assigned Staff", value: assignedCount, icon: "🛡️", tone: "gold" },
-    { label: "Available Staff", value: availableCount, icon: "✅", tone: "green" },
-    { label: "Protectee Visits", value: d3ActiveVisits.length, icon: "⭐", tone: "rose" }
+    { label: "Total Staff", value: totalStaff, icon: "👮", tone: "blue", page: "staff" },
+    { label: "Deployments Today", value: totalDateAssignments, icon: "📋", tone: "violet", page: "assignDuty" },
+    { label: "Assigned Staff", value: assignedCount, icon: "🛡️", tone: "gold", page: "assignDuty" },
+    { label: "Available Staff", value: availableCount, icon: "✅", tone: "green", page: "leave" },
+    { label: "Protectee Visits", value: d3ActiveVisits.length, icon: "⭐", tone: "rose", page: "protectees" }
   ];
 
   const d3Board = [
@@ -1421,6 +1657,8 @@ async function commitStaffImport() {
 
   return (
     <div className="app">
+      {changePasswordModal}
+      {officerResetModal}
 
       <header className="topbar">
         <div className="topbar-brand">
@@ -1441,6 +1679,10 @@ async function commitStaffImport() {
           <span>
             {user.username} ({user.role})
           </span>
+
+          <button onClick={openPasswordDialog}>
+            Change Password
+          </button>
 
           <button onClick={logout}>
             Logout
@@ -1727,6 +1969,11 @@ async function commitStaffImport() {
 .d3-tag{display:inline-block;margin:8px 6px 6px 0;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(245,158,11,.18);color:#fde68a;border:1px solid rgba(245,158,11,.4)}
 .d3-meta{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px;font-size:12px;color:#c9d6f2;margin-top:4px}.d3-meta span{color:#8ea3cc}
 .d3-empty{padding:26px;text-align:center;color:#8ea3cc;font-size:14px;border:1px dashed rgba(255,255,255,.2);border-radius:16px}
+.d3-card{cursor:pointer}.d3-card:focus-visible{outline:3px solid #fde68a;outline-offset:3px}
+.d3-go{position:relative;margin-top:10px;font-size:11px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:#fde68a;transform:translateZ(30px);opacity:.85}
+.d3-card:hover .d3-go{opacity:1;text-decoration:underline}
+.d3-link{float:right;border:1px solid rgba(253,224,138,.5);background:rgba(245,158,11,.15);color:#fde68a;border-radius:99px;padding:4px 12px;font-size:11px;font-weight:800;letter-spacing:.8px;cursor:pointer}
+.d3-link:hover{background:rgba(245,158,11,.3)}.d3-duty{cursor:pointer}
 /* date-wise report restyle */
 .d3-report{border-radius:24px!important;background:linear-gradient(160deg,#0b1430,#0a1129)!important;color:#e8eefc!important;border:1px solid rgba(255,255,255,.12)!important;
   box-shadow:0 30px 50px -24px rgba(2,6,23,.8),inset 0 1px 0 rgba(255,255,255,.12)!important}
@@ -1767,10 +2014,13 @@ async function commitStaffImport() {
 
   <div className="d3-kpis">
     {d3Kpis.map(k => (
-      <div key={k.label} className={"d3-card " + k.tone} onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
+      <div key={k.label} className={"d3-card " + k.tone} role="button" tabIndex={0} title={"Open " + k.label}
+        onClick={() => goPage(k.page)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goPage(k.page); } }}
+        onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
         <span className="d3-ico">{k.icon}</span>
         <div className="d3-num"><D3Count value={k.value} /></div>
         <div className="d3-lab">{k.label}</div>
+        <div className="d3-go">Open →</div>
       </div>
     ))}
   </div>
@@ -1793,7 +2043,7 @@ async function commitStaffImport() {
     </div>
 
     <div className="d3-panel">
-      <h3>Duty Status</h3>
+      <h3>Duty Status <button type="button" className="d3-link" onClick={() => goPage("reports")}>Open Reports →</button></h3>
       <p>Selected date: {totalDateAssignments} deployment(s)</p>
       <div className="d3-donut-wrap">
         <div className="d3-donut">
@@ -1816,12 +2066,12 @@ async function commitStaffImport() {
 
   <div className="d3-row">
     <div className="d3-panel">
-      <h3>Live Duty Board</h3>
+      <h3>Live Duty Board <button type="button" className="d3-link" onClick={() => goPage("assignDuty")}>Assign Duty →</button></h3>
       <p>Staff on duty for {selectedDate} (general duties and protectee assignments).</p>
       {d3Board.length === 0 ? <div className="d3-empty">No staff deployed on this date.</div> : (
         <div className="d3-board">
-          {d3Board.slice(0, 9).map(b => { const info = getStaffInfo(b.row); return (
-            <div key={b.key} className="d3-duty" onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
+          {d3Board.slice(0, d3ShowAll ? d3Board.length : 9).map(b => { const info = getStaffInfo(b.row); return (
+            <div key={b.key} className="d3-duty" title="Open concerned page" onClick={() => goPage(b.who ? "protectees" : "assignDuty")} onMouseMove={d3Tilt} onMouseLeave={d3TiltReset}>
               <b>{b.name}</b><small>{b.designation}</small>
               <div><span className="d3-tag">{b.type}</span>{b.who && <span className="d3-tag">{b.who}</span>}</div>
               <div className="d3-meta">
@@ -1832,7 +2082,7 @@ async function commitStaffImport() {
             </div>); })}
         </div>
       )}
-      {d3Board.length > 9 && <p style={{ marginTop: 12 }}>+ {d3Board.length - 9} more — see the full report below.</p>}
+      {d3Board.length > 9 && <p style={{ marginTop: 12 }}><button type="button" className="d3-link" style={{ float: "none" }} onClick={() => setD3ShowAll(!d3ShowAll)}>{d3ShowAll ? "Show fewer" : `Show all ${d3Board.length}`}</button></p>}
     </div>
 
     <div className="d3-panel">
@@ -1873,8 +2123,19 @@ async function commitStaffImport() {
       <span>Cancelled</span>
       <h2>{cancelledDateCount}</h2>
     </div>
+
+    <div className="stat">
+      <span>Protectee Visits</span>
+      <h2>{d3ActiveVisits.length}</h2>
+    </div>
+
+    <div className="stat">
+      <span>Protectee Staff Assigned</span>
+      <h2>{d3ActiveVisits.reduce((n, v) => n + (v.staff_assignments || []).length, 0)}</h2>
+    </div>
   </div>
 
+  <h3 style={{ margin: "14px 0 4px" }}>Staff Assigned Duty <button type="button" className="d3-link" onClick={() => goPage("assignDuty")}>Open Assign Duty →</button></h3>
   <div className="table-wrap">
     <table>
       <thead>
@@ -1888,6 +2149,7 @@ async function commitStaffImport() {
           <th>Duty Type</th>
           <th>Location</th>
           <th>Reporting Time</th>
+          <th>Instructions</th>
           <th>Status</th>
         </tr>
       </thead>
@@ -1904,16 +2166,81 @@ async function commitStaffImport() {
             <td>{duty.duty_type || "General"}</td>
             <td>{duty.duty_location || "—"}</td>
             <td>{duty.reporting_time || "—"}</td>
+            <td>{duty.instructions || "—"}</td>
             <td>{duty.duty_status}</td>
           </tr>
         ))}
 
         {selectedDateDeployments.length === 0 && (
           <tr>
-            <td colSpan={10}>
+            <td colSpan={11}>
               No assignments found for this date.
             </td>
           </tr>
+        )}
+      </tbody>
+    </table>
+  </div>
+
+  <h3 style={{ margin: "20px 0 4px" }}>Protectee Deployment <button type="button" className="d3-link" onClick={() => goPage("protectees")}>Open Protectee Deployments →</button></h3>
+  <div className="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Protectee</th>
+          <th>Security Category</th>
+          <th>Place of Stay / Duty</th>
+          <th>Arrival</th>
+          <th>Departure</th>
+          <th>Staff Name</th>
+          <th>Designation</th>
+          <th>Belt No.</th>
+          <th>PIS No.</th>
+          <th>Mobile No.</th>
+          <th>Duty Type</th>
+          <th>Duty Place</th>
+          <th>Reporting</th>
+          <th>Status</th>
+          <th>Vehicles</th>
+        </tr>
+      </thead>
+      <tbody>
+        {d3ActiveVisits.flatMap(visit => {
+          const people = (visit.staff_assignments || []);
+          const vehicles = (visit.vehicles || []).map(x => `${x.vehicle_type}${x.registration_no ? " " + x.registration_no : ""}`).join(", ") || "—";
+          const head = (
+            <>
+              <td><b>{visit.protectee_name}</b><br /><small>{visit.protectee_designation}</small></td>
+              <td>{[visit.state_security_category, visit.delhi_security_category].filter(Boolean).join(" / ") || "—"}</td>
+              <td>{visit.stay_duty_place || "—"}</td>
+              <td>{String(visit.arrival_date || "").slice(0, 10)}</td>
+              <td>{String(visit.departure_date || "").slice(0, 10)}</td>
+            </>
+          );
+          if (people.length === 0) {
+            return [<tr key={"v" + visit.id}>{head}<td colSpan={9}>No staff assigned</td><td>{vehicles}</td></tr>];
+          }
+          return people.map((a, i) => {
+            const info = getStaffInfo(a);
+            return (
+              <tr key={`v${visit.id}-${a.id || i}`}>
+                {head}
+                <td>{a.name}</td>
+                <td>{a.designation}</td>
+                <td>{info.belt_number || "—"}</td>
+                <td>{info.pis_no || "—"}</td>
+                <td>{info.mobile_number || "—"}</td>
+                <td>{a.duty_type || "—"}</td>
+                <td>{a.duty_location || "—"}</td>
+                <td>{a.reporting_time || "—"}</td>
+                <td>{a.duty_status || "Assigned"}</td>
+                <td>{vehicles}</td>
+              </tr>
+            );
+          });
+        })}
+        {d3ActiveVisits.length === 0 && (
+          <tr><td colSpan={15}>No protectee deployments on this date.</td></tr>
         )}
       </tbody>
     </table>
@@ -2432,8 +2759,7 @@ async function commitStaffImport() {
 
               <label>Temporary Password</label>
 
-              <input
-                type="password"
+              <PasswordInput
                 value={officerForm.password}
                 onChange={e => setOfficerForm({
                   ...officerForm,
@@ -2677,6 +3003,14 @@ async function commitStaffImport() {
                 onClick={() => editStaff(person)}
               >
                 Edit
+              </button>
+              {" "}
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => resetStaffPassword(person)}
+              >
+                Reset Login Password
               </button>
             </td>
           )}

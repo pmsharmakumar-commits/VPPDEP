@@ -154,6 +154,10 @@ async function initializeAdmin() {
     return;
   }
 
+  // Only overwrite the stored admin password from .env when explicitly requested
+  // (set RESET_ADMIN_PASSWORD=true in .env, restart once, then remove the line).
+  if (process.env.RESET_ADMIN_PASSWORD !== "true") return;
+
   const passwordMatches = await bcrypt.compare(
     password,
     existing.password
@@ -803,7 +807,7 @@ app.post("/api/my-password", authenticate, async (req, res) => {
       ? await bcrypt.compare(current_password.trim(), cred.password_hash)
       : safeEqual(current_password.trim(), String(staff.pis_no));
 
-    if (!ok) return res.status(401).json({ message: "Current password is incorrect" });
+    if (!ok) return res.status(400).json({ message: "Current password is incorrect" });
 
     const hash = await bcrypt.hash(new_password, 12);
     db.prepare(`
@@ -818,6 +822,93 @@ app.post("/api/my-password", authenticate, async (req, res) => {
   } catch (error) {
     console.error("Staff password change error:", error.message);
     res.status(500).json({ message: "Unable to change password" });
+  }
+});
+
+
+// OFFICER / ADMIN: CHANGE OWN PASSWORD
+app.post("/api/change-password", authenticate, async (req, res) => {
+  try {
+    if (req.user.role === "staff") {
+      return res.status(403).json({ message: "Staff should use the staff password option" });
+    }
+
+    const { current_password, new_password } = req.body || {};
+
+    if (
+      typeof current_password !== "string" ||
+      typeof new_password !== "string" ||
+      new_password.length < 12 ||
+      new_password.length > 200
+    ) {
+      return res.status(400).json({ message: "New password must be at least 12 characters" });
+    }
+
+    const account = db.prepare("SELECT id, password FROM users WHERE id = ?").get(req.user.id);
+    if (!account) return res.status(404).json({ message: "Account not found" });
+
+    const ok = await bcrypt.compare(current_password, account.password);
+    if (!ok) return res.status(400).json({ message: "Current password is incorrect" });
+
+    if (current_password === new_password) {
+      return res.status(400).json({ message: "New password must be different from the current password" });
+    }
+
+    const hash = await bcrypt.hash(new_password, 12);
+    db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hash, account.id);
+    recordAudit(req, "CHANGE_OWN_PASSWORD", "user", account.id, {});
+
+    res.json({ message: "Password changed successfully" });
+  } catch (error) {
+    console.error("Change password error:", error.message);
+    res.status(500).json({ message: "Unable to change password" });
+  }
+});
+
+// STAFF FORGOT PASSWORD: verified with PIS No. + the mobile number registered in the staff directory
+app.post("/api/staff-forgot-password", staffAuthLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const pis = String(body.pis_no ?? "").trim();
+    const mobile = String(body.mobile_number ?? "");
+    const newPassword = typeof body.new_password === "string" ? body.new_password : "";
+
+    if (!pis || pis.length > 50 || !mobile || newPassword.length < 8 || newPassword.length > 200) {
+      return res.status(400).json({ message: "Enter PIS No., registered mobile number and a new password (minimum 8 characters)" });
+    }
+
+    if (staffIsLocked(pis)) {
+      return res.status(429).json({ message: "Too many failed attempts. Please try again after 15 minutes." });
+    }
+
+    const digits = value => String(value || "").replace(/\D/g, "").slice(-10);
+    const staff = db.prepare("SELECT id, pis_no, mobile_number FROM staff WHERE pis_no = ?").get(pis);
+
+    const matches = staff &&
+      digits(staff.mobile_number).length === 10 &&
+      digits(mobile) === digits(staff.mobile_number);
+
+    if (!matches) {
+      staffRegisterFailure(pis);
+      return res.status(400).json({
+        message: "Details do not match our records, or no mobile number is registered. Please contact the administrator."
+      });
+    }
+
+    const hash = await bcrypt.hash(newPassword, 12);
+    db.prepare(`
+      INSERT INTO staff_credentials (staff_id, password_hash, updated_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(staff_id) DO UPDATE SET
+        password_hash = excluded.password_hash,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(staff.id, hash);
+
+    staffLoginFailures.delete(pis);
+    res.json({ message: "Password changed successfully" });
+  } catch (error) {
+    console.error("Staff forgot password error:", error.message);
+    res.status(500).json({ message: "Unable to reset password" });
   }
 });
 

@@ -6,6 +6,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const rateLimit = require("express-rate-limit");
 const dotenv = require("dotenv");
+const crypto = require("crypto");
 const db = require("./database");
 
 dotenv.config();
@@ -28,6 +29,14 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
   ON audit_logs(created_at);
+`);
+// Optional personal passwords for staff (until a row exists, the default password is the staff member's PIS No.)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS staff_credentials (
+    staff_id INTEGER PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 // Add account status column if it does not already exist
 const userColumns = db.prepare(
@@ -80,6 +89,31 @@ const authLimiter = rateLimit({
   standardHeaders: "draft-7",
   legacyHeaders: false
 });
+
+// Staff share office networks, so allow more attempts per IP than officer logins (a per-PIS lockout also applies).
+const staffAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: "draft-7",
+  legacyHeaders: false
+});
+
+const staffLoginFailures = new Map(); // pis_no -> { count, until }
+function staffIsLocked(pis) {
+  const r = staffLoginFailures.get(pis);
+  return Boolean(r && r.until > Date.now());
+}
+function staffRegisterFailure(pis) {
+  const r = staffLoginFailures.get(pis) || { count: 0, until: 0 };
+  if (r.until && r.until <= Date.now()) { r.count = 0; r.until = 0; }
+  r.count += 1;
+  if (r.count >= 5) { r.until = Date.now() + 15 * 60 * 1000; r.count = 0; }
+  staffLoginFailures.set(pis, r);
+}
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
 
 // Check whether a date is a real YYYY-MM-DD calendar date
 function isValidDateOnly(value) {
@@ -150,12 +184,24 @@ function authenticate(req, res, next) {
 
   try {
     req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
   } catch {
     return res.status(401).json({
       message: "Invalid or expired session. Please log in again."
     });
   }
+
+  // Staff (PIS) accounts are restricted to their own self-service routes.
+  if (req.user.role === "staff") {
+    const path = req.originalUrl.split("?")[0].replace(/\/+$/, "");
+    const allowed = ["/api/me", "/api/my-deployments", "/api/my-password"];
+    if (!allowed.includes(path)) {
+      return res.status(403).json({
+        message: "Staff accounts can view their own deployments only"
+      });
+    }
+  }
+
+  next();
 }
 
 // Administrator-only middleware
@@ -615,6 +661,171 @@ app.get("/api/me", authenticate, (req, res) => {
   res.json({
     user: req.user
   });
+});
+
+// STAFF LOGIN - Login ID = PIS No.; default password = PIS No.
+app.post("/api/staff-login", staffAuthLimiter, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const pis = String(body.pis_no ?? body.username ?? "").trim();
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+
+    if (!pis || pis.length > 50 || !password || password.length > 200) {
+      return res.status(400).json({ message: "Enter your PIS No. and password" });
+    }
+
+    if (staffIsLocked(pis)) {
+      return res.status(429).json({
+        message: "Too many failed attempts. Please try again after 15 minutes."
+      });
+    }
+
+    const staff = db.prepare(
+      "SELECT id, name, designation, belt_number, pis_no, mobile_number FROM staff WHERE pis_no = ?"
+    ).get(pis);
+
+    let valid = false;
+    if (staff) {
+      const cred = db.prepare(
+        "SELECT password_hash FROM staff_credentials WHERE staff_id = ?"
+      ).get(staff.id);
+      valid = cred
+        ? await bcrypt.compare(password, cred.password_hash)
+        : safeEqual(password, String(staff.pis_no));
+    }
+
+    if (!staff || !valid) {
+      staffRegisterFailure(pis);
+      return res.status(401).json({ message: "Incorrect PIS No. or password" });
+    }
+
+    staffLoginFailures.delete(pis);
+
+    const user = {
+      id: staff.id,
+      staff_id: staff.id,
+      username: String(staff.pis_no),
+      pis_no: String(staff.pis_no),
+      name: staff.name,
+      designation: staff.designation,
+      belt_number: staff.belt_number || "",
+      mobile_number: staff.mobile_number || "",
+      role: "staff"
+    };
+
+    const token = jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "2h" });
+
+    res.json({ message: "Login successful", token, user });
+  } catch (error) {
+    console.error("Staff login error:", error.message);
+    res.status(500).json({ message: "Login failed due to a server error" });
+  }
+});
+
+// STAFF: OWN DEPLOYMENTS ONLY (general duties + protectee duties)
+app.get("/api/my-deployments", authenticate, (req, res) => {
+  if (req.user.role !== "staff") {
+    return res.status(403).json({ message: "This page is for staff accounts" });
+  }
+
+  try {
+    const staffId = req.user.staff_id;
+
+    const staff = db.prepare(`
+      SELECT id, name, designation, department, belt_number, pis_no, mobile_number
+      FROM staff WHERE id = ?
+    `).get(staffId);
+
+    const deployments = db.prepare(`
+      SELECT d.id, d.staff_id, d.visit_reference, d.duty_date, d.duty_status,
+             d.duty_type, d.duty_location, d.reporting_time, d.instructions
+      FROM deployments d
+      WHERE d.staff_id = ?
+      ORDER BY d.duty_date DESC, d.id DESC
+    `).all(staffId);
+
+    const visits = db.prepare(`
+      SELECT DISTINCT v.id, v.protectee_name, v.protectee_designation,
+             v.stay_duty_place, v.arrival_date, v.departure_date
+      FROM protectee_visits v
+      JOIN protectee_staff_assignments a ON a.visit_id = v.id
+      WHERE a.staff_id = ?
+      ORDER BY v.arrival_date DESC, v.id DESC
+    `).all(staffId);
+
+    const getMine = db.prepare(`
+      SELECT a.id, a.staff_id, a.duty_type, a.duty_location, a.reporting_time, a.duty_status
+      FROM protectee_staff_assignments a
+      WHERE a.visit_id = ? AND a.staff_id = ?
+      ORDER BY a.id
+    `);
+
+    res.json({
+      staff,
+      deployments,
+      protectee_visits: visits.map(v => ({
+        ...v,
+        my_assignments: getMine.all(v.id, staffId)
+      }))
+    });
+  } catch (error) {
+    console.error("My deployments error:", error);
+    res.status(500).json({ message: "Unable to load your deployments" });
+  }
+});
+
+// STAFF: CHANGE OWN PASSWORD (replaces the default PIS No. password)
+app.post("/api/my-password", authenticate, async (req, res) => {
+  try {
+    if (req.user.role !== "staff") {
+      return res.status(403).json({ message: "This option is for staff accounts" });
+    }
+
+    const { current_password, new_password } = req.body || {};
+
+    if (
+      typeof current_password !== "string" ||
+      typeof new_password !== "string" ||
+      new_password.length < 8 ||
+      new_password.length > 200
+    ) {
+      return res.status(400).json({ message: "New password must be at least 8 characters" });
+    }
+
+    const staff = db.prepare("SELECT id, pis_no FROM staff WHERE id = ?").get(req.user.staff_id);
+    if (!staff) return res.status(404).json({ message: "Staff record not found" });
+
+    const cred = db.prepare(
+      "SELECT password_hash FROM staff_credentials WHERE staff_id = ?"
+    ).get(staff.id);
+
+    const ok = cred
+      ? await bcrypt.compare(current_password.trim(), cred.password_hash)
+      : safeEqual(current_password.trim(), String(staff.pis_no));
+
+    if (!ok) return res.status(401).json({ message: "Current password is incorrect" });
+
+    const hash = await bcrypt.hash(new_password, 12);
+    db.prepare(`
+      INSERT INTO staff_credentials (staff_id, password_hash, updated_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(staff_id) DO UPDATE SET
+        password_hash = excluded.password_hash,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(staff.id, hash);
+
+    res.json({ message: "Password changed successfully" });
+  } catch (error) {
+    console.error("Staff password change error:", error.message);
+    res.status(500).json({ message: "Unable to change password" });
+  }
+});
+
+// ADMIN: RESET A STAFF MEMBER'S PASSWORD BACK TO THEIR PIS No.
+app.post("/api/staff/:id/reset-password", authenticate, adminOnly, (req, res) => {
+  const result = db.prepare("DELETE FROM staff_credentials WHERE staff_id = ?").run(Number(req.params.id));
+  recordAudit(req, "RESET_STAFF_PASSWORD", "staff", req.params.id);
+  res.json({ message: "Staff password reset to PIS No.", reset: result.changes > 0 });
 });
 
 // CREATE OFFICER ACCOUNT - ADMIN ONLY
@@ -1299,7 +1510,7 @@ app.get("/api/protectee-visits", authenticate, (req, res) => {
       ORDER BY arrival_date DESC, id DESC
     `).all();
     const getStaff = db.prepare(`
-      SELECT a.*, s.name, s.designation, s.belt_number, s.pis_no
+      SELECT a.*, s.name, s.designation, s.belt_number, s.pis_no, s.mobile_number
       FROM protectee_staff_assignments a
       JOIN staff s ON s.id = a.staff_id
       WHERE a.visit_id = ? ORDER BY a.id
@@ -1444,7 +1655,10 @@ app.get("/api/deployments", authenticate, (req, res) => {
       d.instructions,
       s.name,
       s.designation,
-      s.department
+      s.department,
+      s.belt_number,
+      s.pis_no,
+      s.mobile_number
     FROM deployments d
     JOIN staff s ON s.id = d.staff_id
     ORDER BY d.duty_date DESC, d.id DESC
