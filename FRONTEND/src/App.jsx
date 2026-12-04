@@ -13,6 +13,83 @@ function getLocalDateString() {
 
   return `${year}-${month}-${day}`;
 }
+
+// ===== Statement printing helpers =====
+const stmtEsc = v => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const stmtDay = v => String(v || "").slice(0, 10);
+const stmtInRange = (day, from, to) => (!from || day >= from) && (!to || day <= to);
+const stmtOverlap = (v, from, to) => (!to || stmtDay(v.arrival_date) <= to) && (!from || stmtDay(v.departure_date) >= from);
+const STMT_CSS = `
+  body{font-family:Arial,sans-serif;color:#111;margin:26px;font-size:11.5px}
+  .head{text-align:center;border-bottom:3px double #1e3a8a;padding-bottom:8px;margin-bottom:12px}
+  .head h1{margin:0;font-size:20px;letter-spacing:1px;color:#1e3a8a}.head h2{margin:3px 0 0;font-size:14px}.head p{margin:4px 0 0;color:#444}
+  h3{margin:20px 0 6px;font-size:14px;background:#1e3a8a;color:#fff;padding:5px 9px}
+  .box{border:1px solid #888;margin:12px 0;padding:8px 10px;page-break-inside:avoid}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 22px;margin-bottom:6px}.grid div{padding:2px 0;border-bottom:1px dotted #bbb}
+  b.k{display:inline-block;min-width:130px;color:#333}
+  table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid #777;padding:5px 6px;text-align:left;vertical-align:top}th{background:#e8edf8}
+  .sum{display:flex;gap:14px;margin:8px 0}.sum span{border:1px solid #1e3a8a;padding:4px 10px;border-radius:4px}
+  .sign{display:flex;justify-content:space-between;margin-top:60px}.sign div{width:30%;border-top:1px solid #222;text-align:center;padding-top:6px}
+  .foot{margin-top:20px;font-size:9.5px;color:#555;text-align:center}
+  @media print{body{margin:12mm}}
+`;
+function stmtOpen(title, body) {
+  const w = window.open("", "_blank", "width=1100,height=800");
+  if (!w) return false;
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${stmtEsc(title)}</title><style>${STMT_CSS}</style></head><body>${body}
+<p class="foot">Generated from VPP Deployment Cell – Staff Deployment Management System on ${stmtEsc(new Date().toLocaleString())}. Administrative record only.</p>
+<script>window.onload=function(){window.focus();window.print();};</script></body></html>`);
+  w.document.close();
+  return true;
+}
+function stmtHead(title, from, to) {
+  const period = from === to ? stmtEsc(from) : `${stmtEsc(from || "—")} to ${stmtEsc(to || "—")}`;
+  return `<div class="head"><h1>DELHI POLICE</h1><h2>VPP Deployment Cell – ${stmtEsc(title)}</h2><p>Period: <b>${period}</b></p></div>`;
+}
+function stmtDutyRows(list, infoOf, withIdentity) {
+  return list.map((d, i) => { const n = infoOf(d); return `<tr><td>${i + 1}</td><td>${stmtEsc(stmtDay(d.duty_date))}</td>${withIdentity ? `<td>${stmtEsc(d.name)}</td><td>${stmtEsc(d.designation)}</td><td>${stmtEsc(n.belt_number || "—")}</td><td>${stmtEsc(n.pis_no || "—")}</td><td>${stmtEsc(n.mobile_number || "—")}</td>` : ""}<td>${stmtEsc(d.duty_type || "—")}</td><td>${stmtEsc(d.duty_location || "—")}</td><td>${stmtEsc(d.reporting_time || "—")}</td><td>${stmtEsc(d.duty_status || "Assigned")}</td></tr>`; }).join("");
+}
+// Complete statement for the department: all protectee deployments + all staff-assigned duties in the period.
+function printAdminStatement({ from, to, scope, visits, deployments, infoOf }) {
+  const vs = scope === "duties" ? [] : visits.filter(v => stmtOverlap(v, from, to)).sort((a, b) => stmtDay(a.arrival_date).localeCompare(stmtDay(b.arrival_date)));
+  const ds = scope === "protectees" ? [] : deployments.filter(d => stmtInRange(stmtDay(d.duty_date), from, to)).sort((a, b) => stmtDay(a.duty_date).localeCompare(stmtDay(b.duty_date)) || String(a.name).localeCompare(String(b.name)));
+  const staffCount = vs.reduce((n, v) => n + (v.staff_assignments || []).length, 0);
+  let body = stmtHead("Complete Deployment Statement", from, to);
+  body += `<div class="sum"><span>Protectees: <b>${vs.length}</b></span><span>Protectee staff assignments: <b>${staffCount}</b></span><span>Staff assigned duties: <b>${ds.length}</b></span></div>`;
+  if (scope !== "duties") {
+    body += `<h3>A. Complete Protectee Deployment</h3>`;
+    body += vs.length ? vs.map((v, idx) => {
+      const rows = (v.staff_assignments || []).map((a, i) => { const n = infoOf(a); return `<tr><td>${i + 1}</td><td>${stmtEsc(a.name)}</td><td>${stmtEsc(a.designation)}</td><td>${stmtEsc(n.belt_number || "—")}</td><td>${stmtEsc(n.pis_no || "—")}</td><td>${stmtEsc(n.mobile_number || "—")}</td><td>${stmtEsc(a.duty_type)}</td><td>${stmtEsc(a.duty_location || "—")}</td><td>${stmtEsc(a.reporting_time || "—")}</td><td>${stmtEsc(a.duty_status || "Assigned")}</td></tr>`; }).join("");
+      const veh = (v.vehicles || []).map((x, i) => `<tr><td>${i + 1}</td><td>${stmtEsc(x.vehicle_type)}</td><td>${stmtEsc(x.registration_no || "—")}</td><td>${stmtEsc(x.make_model || "—")}</td><td>${stmtEsc(x.assigned_driver || "—")}</td></tr>`).join("");
+      return `<div class="box"><b>${idx + 1}. ${stmtEsc(v.protectee_name)}</b> – ${stmtEsc(v.protectee_designation)}
+<div class="grid"><div><b class="k">State Security Cat.:</b> ${stmtEsc(v.state_security_category || "—")}</div><div><b class="k">Delhi Security Cat.:</b> ${stmtEsc(v.delhi_security_category || "—")}</div>
+<div><b class="k">Place of Stay / Duty:</b> ${stmtEsc(v.stay_duty_place || "—")}</div><div><b class="k">Period:</b> ${stmtEsc(stmtDay(v.arrival_date))} to ${stmtEsc(stmtDay(v.departure_date))}</div></div>
+<table><thead><tr><th>Sl.</th><th>Staff Name</th><th>Designation</th><th>Belt No.</th><th>PIS No.</th><th>Mobile No.</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="10">No staff assigned</td></tr>'}</tbody></table>
+<table><thead><tr><th>Sl.</th><th>Vehicle Type</th><th>Registration No.</th><th>Make / Model</th><th>Driver</th></tr></thead><tbody>${veh || '<tr><td colspan="5">No vehicle recorded</td></tr>'}</tbody></table></div>`;
+    }).join("") : `<p>No protectee deployments in this period.</p>`;
+  }
+  if (scope !== "protectees") {
+    body += `<h3>${scope === "duties" ? "A" : "B"}. Staff Assigned Duty</h3>`;
+    body += `<table><thead><tr><th>Sl.</th><th>Date</th><th>Staff Name</th><th>Designation</th><th>Belt No.</th><th>PIS No.</th><th>Mobile No.</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead><tbody>${stmtDutyRows(ds, infoOf, true) || '<tr><td colspan="11">No staff duties in this period</td></tr>'}</tbody></table>`;
+  }
+  body += `<div class="sign"><div>Prepared By</div><div>Checked By</div><div>Approved By</div></div>`;
+  return stmtOpen("Deployment Statement", body);
+}
+// Personal statement for one staff member.
+function printStaffStatement({ from, to, profile, visits, deployments }) {
+  const rows = [];
+  visits.filter(v => stmtOverlap(v, from, to)).forEach(v => (v.my_assignments || []).forEach(a => rows.push({ v, a })));
+  const ds = deployments.filter(d => stmtInRange(stmtDay(d.duty_date), from, to)).sort((a, b) => stmtDay(a.duty_date).localeCompare(stmtDay(b.duty_date)));
+  let body = stmtHead("Personal Duty Statement", from, to);
+  body += `<div class="box"><div class="grid"><div><b class="k">Name:</b> ${stmtEsc(profile.name || profile.username)}</div><div><b class="k">Designation:</b> ${stmtEsc(profile.designation || "—")}</div>
+<div><b class="k">Belt No.:</b> ${stmtEsc(profile.belt_number || "—")}</div><div><b class="k">PIS No.:</b> ${stmtEsc(profile.pis_no || profile.username || "—")}</div><div><b class="k">Mobile No.:</b> ${stmtEsc(profile.mobile_number || "—")}</div></div></div>`;
+  body += `<div class="sum"><span>Protectee duties: <b>${rows.length}</b></span><span>Other assigned duties: <b>${ds.length}</b></span></div>`;
+  body += `<h3>A. Protectee Deployment</h3><table><thead><tr><th>Sl.</th><th>Protectee</th><th>Designation</th><th>Place of Stay / Duty</th><th>Arrival</th><th>Departure</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead><tbody>${rows.map(({ v, a }, i) => `<tr><td>${i + 1}</td><td>${stmtEsc(v.protectee_name)}</td><td>${stmtEsc(v.protectee_designation)}</td><td>${stmtEsc(v.stay_duty_place || "—")}</td><td>${stmtEsc(stmtDay(v.arrival_date))}</td><td>${stmtEsc(stmtDay(v.departure_date))}</td><td>${stmtEsc(a.duty_type)}</td><td>${stmtEsc(a.duty_location || "—")}</td><td>${stmtEsc(a.reporting_time || "—")}</td><td>${stmtEsc(a.duty_status || "Assigned")}</td></tr>`).join("") || '<tr><td colspan="10">No protectee duties in this period</td></tr>'}</tbody></table>`;
+  body += `<h3>B. Assigned Duty</h3><table><thead><tr><th>Sl.</th><th>Date</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead><tbody>${stmtDutyRows(ds, () => ({}), false) || '<tr><td colspan="6">No duties in this period</td></tr>'}</tbody></table>`;
+  body += `<div class="sign"><div>Signature of Staff</div><div>Approved By</div></div>`;
+  return stmtOpen("Personal Duty Statement", body);
+}
 function D3Count({ value }) {
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -78,6 +155,12 @@ const [deploymentSearch, setDeploymentSearch] = useState("");
     username: "",
     password: ""
   });
+  const [loginMode, setLoginMode] = useState("officer");
+  const [myData, setMyData] = useState(null);
+  const [myTab, setMyTab] = useState("upcoming");
+  const [stmtFrom, setStmtFrom] = useState(getLocalDateString());
+  const [stmtTo, setStmtTo] = useState(getLocalDateString());
+  const [stmtScope, setStmtScope] = useState("all");
 
   
 const emptyStaffForm = {
@@ -153,6 +236,7 @@ const [importBusy, setImportBusy] = useState(false);
     setStaff([]);
     setDeployments([]);
     setProtecteeVisits([]);
+    setMyData(null);
   }
 
   async function loginUser(e) {
@@ -160,12 +244,15 @@ const [importBusy, setImportBusy] = useState(false);
     setMessage("");
 
     try {
-      const response = await fetch(`${API}/login`, {
+      const isStaffLogin = loginMode === "staff";
+      const response = await fetch(`${API}${isStaffLogin ? "/staff-login" : "/login"}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
         },
-        body: JSON.stringify(login)
+        body: JSON.stringify(isStaffLogin
+          ? { pis_no: login.username.trim(), username: login.username.trim(), password: login.password.trim() }
+          : login)
       });
 
       const data = await response.json();
@@ -293,7 +380,8 @@ async function resetOfficerPassword(id) {
 
         setUser(data.user);
 
-       await loadData();
+        if (data.user?.role === "staff") await loadMyDeployments(data.user);
+        else await loadData();
 
 if (!active) return;
       } catch (error) {
@@ -309,6 +397,30 @@ if (!active) return;
   }, [token]);
 
   
+  // Staff self-service: loads only the logged-in staff member's own duties.
+  async function loadMyDeployments(currentUser = user) {
+    try {
+      let profile = null, duties = [], visits = [];
+      try {
+        const data = await api("/my-deployments");
+        profile = data.staff || null;
+        duties = data.deployments || [];
+        visits = (data.protectee_visits || data.visits || []).map(v => ({ ...v, my_assignments: v.my_assignments || v.staff_assignments || [] }));
+      } catch (primaryError) {
+        // Fallback when the server has no /my-deployments route: filter the shared lists by this staff member.
+        const [d, p] = await Promise.all([api("/deployments"), api("/protectee-visits")]);
+        const mine = r => (currentUser?.staff_id != null && String(r.staff_id) === String(currentUser.staff_id)) ||
+          (r.pis_no && String(r.pis_no) === String(currentUser?.pis_no || currentUser?.username));
+        duties = (d.deployments || d || []).filter(mine);
+        visits = (p.visits || p || []).map(v => ({ ...v, my_assignments: (v.staff_assignments || []).filter(mine) })).filter(v => v.my_assignments.length);
+      }
+      setMyData({ staff: profile, deployments: duties, visits });
+    } catch (error) {
+      setMyData({ staff: null, deployments: [], visits: [] });
+      setMessage(error.message || "Could not load your deployment details");
+    }
+  }
+
 async function saveStaff(e) {
   e.preventDefault();
 
@@ -1086,15 +1198,24 @@ async function commitStaffImport() {
           <h1>Staff Deployment</h1>
           <p>Management System</p>
 
+          <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
+            <button type="button" className={loginMode === "officer" ? "" : "secondary"} style={{ flex: 1 }}
+              onClick={() => { setLoginMode("officer"); setLogin({ username: "", password: "" }); setMessage(""); }}>Officer Login</button>
+            <button type="button" className={loginMode === "staff" ? "" : "secondary"} style={{ flex: 1 }}
+              onClick={() => { setLoginMode("staff"); setLogin({ username: "", password: "" }); setMessage(""); }}>Staff Login (PIS No.)</button>
+          </div>
+
           {message && (
             <div className="message">{message}</div>
           )}
 
           <form onSubmit={loginUser}>
-            <label>Username</label>
+            <label>{loginMode === "staff" ? "Login ID (PIS No.)" : "Username"}</label>
 
             <input
               value={login.username}
+              inputMode={loginMode === "staff" ? "numeric" : undefined}
+              placeholder={loginMode === "staff" ? "Enter your PIS No." : ""}
               onChange={e => setLogin({
                 ...login,
                 username: e.target.value
@@ -1107,6 +1228,7 @@ async function commitStaffImport() {
             <input
               type="password"
               value={login.password}
+              placeholder={loginMode === "staff" ? "Your PIS No. (default password)" : ""}
               onChange={e => setLogin({
                 ...login,
                 password: e.target.value
@@ -1117,12 +1239,105 @@ async function commitStaffImport() {
             <button type="submit">Login</button>
           </form>
 
-          <small>Authorized users only</small>
+          <small>{loginMode === "staff" ? "Staff: Login ID and password are both your PIS No. to view your deployments." : "Authorized users only"}</small>
         </div>
       </div>
     );
   }
 
+
+  if (user.role === "staff") {
+    const today = getLocalDateString();
+    const m = myData || { staff: null, deployments: [], visits: [] };
+    const prof = { ...user, ...(m.staff || {}) };
+    const keepDay = day => myTab === "all" || (myTab === "today" ? day === today : day >= today);
+    const keepVisit = v => myTab === "all" || (myTab === "today" ? stmtDay(v.arrival_date) <= today && stmtDay(v.departure_date) >= today : stmtDay(v.departure_date) >= today);
+    const myDuties = m.deployments.filter(d => keepDay(stmtDay(d.duty_date))).sort((a, b) => stmtDay(a.duty_date).localeCompare(stmtDay(b.duty_date)));
+    const myVisitRows = m.visits.filter(keepVisit).flatMap(v => v.my_assignments.map(a => ({ v, a })));
+    const todayCount = m.deployments.filter(d => stmtDay(d.duty_date) === today).length + m.visits.filter(v => stmtDay(v.arrival_date) <= today && stmtDay(v.departure_date) >= today).reduce((n, v) => n + v.my_assignments.length, 0);
+    const upcomingCount = m.deployments.filter(d => stmtDay(d.duty_date) > today).length + m.visits.filter(v => stmtDay(v.arrival_date) > today).reduce((n, v) => n + v.my_assignments.length, 0);
+    const printMine = () => { if (!printStaffStatement({ from: stmtFrom, to: stmtTo, profile: prof, visits: m.visits, deployments: m.deployments })) setMessage("Pop-up blocked. Allow pop-ups to print."); };
+    return (
+      <div className="sp-wrap">
+        <style>{`
+.sp-wrap{min-height:100vh;padding:22px;color:#e8eefc;font-family:"Segoe UI",system-ui,Arial,sans-serif;background:radial-gradient(1000px 500px at 5% -10%,#1d4ed8 0%,transparent 60%),radial-gradient(800px 480px at 100% 0%,#9a3412 0%,transparent 55%),linear-gradient(160deg,#070d22,#0a1430 55%,#050914)}
+.sp-wrap *{box-sizing:border-box}.sp-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}
+.sp-top h1{margin:0;font-size:24px;background:linear-gradient(90deg,#fde68a,#f59e0b 45%,#fff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.sp-top p{margin:2px 0 0;color:#9fb3d9;font-size:12px;letter-spacing:1.5px;text-transform:uppercase}
+.sp-btn{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:pointer;color:#1c1203;background:linear-gradient(180deg,#fde68a,#f59e0b);box-shadow:0 4px 0 #92400e,0 10px 16px rgba(0,0,0,.4)}
+.sp-btn.alt{color:#fff;background:linear-gradient(180deg,#3b82f6,#1d4ed8);box-shadow:0 4px 0 #1e3a8a,0 10px 16px rgba(0,0,0,.4)}
+.sp-card{padding:18px;border-radius:20px;margin-bottom:18px;background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.15);box-shadow:0 24px 40px -20px rgba(0,0,0,.75)}
+.sp-prof{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.sp-prof div{padding:10px 12px;border-radius:12px;background:rgba(2,6,23,.45)}
+.sp-prof small{display:block;color:#8ea3cc;font-size:11px;letter-spacing:1px;text-transform:uppercase}.sp-prof b{font-size:16px}
+.sp-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-bottom:18px}
+.sp-kpi{padding:16px;border-radius:18px;text-align:center;background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.18);box-shadow:0 8px 0 -2px #1d4ed8,0 20px 30px -14px rgba(0,0,0,.7)}
+.sp-kpi b{display:block;font-size:38px;color:#fde68a}.sp-kpi span{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:#b6c6e6}
+.sp-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.sp-tabs button{border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.07);color:#e8eefc;padding:7px 16px;border-radius:99px;cursor:pointer;font-weight:600}
+.sp-tabs button.on{background:linear-gradient(180deg,#fde68a,#f59e0b);color:#1c1203;border-color:transparent}
+.sp-wrap h3{margin:0 0 10px}.sp-scroll{overflow-x:auto}.sp-wrap table{width:100%;border-collapse:separate;border-spacing:0 6px;min-width:640px}
+.sp-wrap th{text-align:left;padding:8px 10px;font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:#fde68a;background:#14213f}
+.sp-wrap td{padding:9px 10px;background:rgba(255,255,255,.07)}.sp-empty{padding:20px;text-align:center;color:#8ea3cc;border:1px dashed rgba(255,255,255,.2);border-radius:14px}
+.sp-print{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}.sp-print label{display:flex;flex-direction:column;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#9fb3d9;gap:4px}
+.sp-print input{background:rgba(2,6,23,.6);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 10px;color-scheme:dark}
+.sp-msg{margin-bottom:14px;padding:10px 14px;border-radius:12px;background:rgba(251,113,133,.18);border:1px solid rgba(251,113,133,.5)}
+`}</style>
+        <div className="sp-top">
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <img src="/images/delhi-police-logo.png" alt="Delhi Police" style={{ height: 56 }} />
+            <div><h1>My Deployment</h1><p>VPP Deployment Cell • Delhi Police</p></div>
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <span>{prof.name || prof.username}</span>
+            <button className="sp-btn alt" onClick={() => loadMyDeployments(user)}>Refresh</button>
+            <button className="sp-btn" onClick={logout}>Logout</button>
+          </div>
+        </div>
+        {message && <div className="sp-msg">{message}</div>}
+
+        <div className="sp-card"><div className="sp-prof">
+          <div><small>Name</small><b>{prof.name || "—"}</b></div>
+          <div><small>Designation</small><b>{prof.designation || "—"}</b></div>
+          <div><small>Belt No.</small><b>{prof.belt_number || "—"}</b></div>
+          <div><small>PIS No.</small><b>{prof.pis_no || prof.username || "—"}</b></div>
+          <div><small>Mobile No.</small><b>{prof.mobile_number || "—"}</b></div>
+        </div></div>
+
+        <div className="sp-kpis">
+          <div className="sp-kpi"><b><D3Count value={todayCount} /></b><span>On duty today</span></div>
+          <div className="sp-kpi"><b><D3Count value={upcomingCount} /></b><span>Upcoming duties</span></div>
+          <div className="sp-kpi"><b><D3Count value={m.deployments.length + m.visits.reduce((n, v) => n + v.my_assignments.length, 0)} /></b><span>Total duties</span></div>
+        </div>
+
+        <div className="sp-card">
+          <div className="sp-tabs">
+            {[["today", "Today"], ["upcoming", "Today & Upcoming"], ["all", "All"]].map(([k, l]) => <button key={k} className={myTab === k ? "on" : ""} onClick={() => setMyTab(k)}>{l}</button>)}
+          </div>
+          <h3>Protectee Deployment</h3>
+          {myData === null ? <div className="sp-empty">Loading…</div> : myVisitRows.length === 0 ? <div className="sp-empty">No protectee duties for this view.</div> : (
+            <div className="sp-scroll"><table><thead><tr><th>Protectee</th><th>Place of Stay / Duty</th><th>Arrival</th><th>Departure</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead>
+              <tbody>{myVisitRows.map(({ v, a }, i) => <tr key={`${v.id}-${a.id || i}`}><td><b>{v.protectee_name}</b><br /><small>{v.protectee_designation}</small></td><td>{v.stay_duty_place || "—"}</td><td>{stmtDay(v.arrival_date)}</td><td>{stmtDay(v.departure_date)}</td><td>{a.duty_type}</td><td>{a.duty_location || "—"}</td><td>{a.reporting_time || "—"}</td><td>{a.duty_status || "Assigned"}</td></tr>)}</tbody></table></div>
+          )}
+        </div>
+
+        <div className="sp-card">
+          <h3>Assigned Duty</h3>
+          {myData === null ? <div className="sp-empty">Loading…</div> : myDuties.length === 0 ? <div className="sp-empty">No assigned duties for this view.</div> : (
+            <div className="sp-scroll"><table><thead><tr><th>Date</th><th>Duty Type</th><th>Duty Place</th><th>Reporting</th><th>Status</th></tr></thead>
+              <tbody>{myDuties.map(d => <tr key={d.id}><td>{stmtDay(d.duty_date)}</td><td>{d.duty_type || "—"}</td><td>{d.duty_location || "—"}</td><td>{d.reporting_time || "—"}</td><td>{d.duty_status || "Assigned"}</td></tr>)}</tbody></table></div>
+          )}
+        </div>
+
+        <div className="sp-card">
+          <h3>Print My Statement</h3>
+          <div className="sp-print">
+            <label>From<input type="date" value={stmtFrom} onChange={e => setStmtFrom(e.target.value)} /></label>
+            <label>To<input type="date" value={stmtTo} onChange={e => setStmtTo(e.target.value)} /></label>
+            <button className="sp-btn" onClick={printMine}>🖨 Print Statement</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ===== 3D dashboard data =====
   const d3Fmt = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
@@ -1191,6 +1406,7 @@ async function commitStaffImport() {
     ["vehicles", "Vehicle Management"],
     ["drivers", "Driver Management"],
     ["leave", "Leave Management"],
+    ["statement", "Print Statement"],
     ["reports", "Reports"]
   ];
   if (isAdmin) pageOptions.push(["officers", "Officer Management"], ["audit", "Audit Logs"]);
@@ -1408,7 +1624,24 @@ async function commitStaffImport() {
     </div>
   </section>
 )}
-      <section className="d3-stage" style={phase5PageStyle("dashboard")}>
+      <section className="panel" style={phase5PageStyle("statement")}>
+  <h2>Print Statement</h2>
+  <p>Print the complete protectee deployment together with all staff assigned duty for a date or date range.</p>
+  <div className="form-grid">
+    <div><label>From Date</label><input type="date" value={stmtFrom} onChange={e => setStmtFrom(e.target.value)} /></div>
+    <div><label>To Date</label><input type="date" value={stmtTo} onChange={e => setStmtTo(e.target.value)} /></div>
+    <div><label>Statement Contents</label>
+      <select value={stmtScope} onChange={e => setStmtScope(e.target.value)}>
+        <option value="all">Complete (Protectee Deployment + Staff Assigned Duty)</option>
+        <option value="protectees">Protectee Deployment only</option>
+        <option value="duties">Staff Assigned Duty only</option>
+      </select></div>
+  </div>
+  <p><b>{protecteeVisits.filter(v => stmtOverlap(v, stmtFrom, stmtTo)).length}</b> protectee deployment(s) and <b>{deployments.filter(d => stmtInRange(stmtDay(d.duty_date), stmtFrom, stmtTo)).length}</b> staff duty record(s) in this period.</p>
+  <button type="button" onClick={() => { if (!printAdminStatement({ from: stmtFrom, to: stmtTo, scope: stmtScope, visits: protecteeVisits, deployments, infoOf: getStaffInfo })) setMessage("Pop-up blocked. Allow pop-ups to print."); }}>🖨 Print Statement</button>
+</section>
+
+<section className="d3-stage" style={phase5PageStyle("dashboard")}>
   <style>{`
 .d3-stage{position:relative;overflow:hidden;border-radius:28px;padding:30px;margin-bottom:24px;color:#e8eefc;isolation:isolate;
   background:radial-gradient(1100px 520px at 8% -10%,#1d4ed8 0%,transparent 58%),radial-gradient(900px 520px at 105% 0%,#9a3412 0%,transparent 55%),linear-gradient(160deg,#070d22,#0a1430 55%,#050914);
@@ -1424,14 +1657,13 @@ async function commitStaffImport() {
 @keyframes d3float{0%,100%{transform:translateY(0)}50%{transform:translateY(24px)}}
 .d3-hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:20px;margin-bottom:30px}
 .d3-brand{display:flex;align-items:center;gap:26px}
-.d3-cube-scene{width:84px;height:84px;perspective:620px;flex:none;margin:6px 10px 6px 4px}
-.d3-cube{position:relative;width:100%;height:100%;transform-style:preserve-3d;animation:d3spin 16s linear infinite;filter:drop-shadow(0 18px 16px rgba(0,0,0,.55))}
-@keyframes d3spin{from{transform:rotateX(-22deg) rotateY(0)}to{transform:rotateX(-22deg) rotateY(360deg)}}
-.d3-face{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:21px;letter-spacing:1px;color:#fde68a;
-  border:2px solid rgba(253,224,138,.75);background:linear-gradient(145deg,rgba(29,78,216,.92),rgba(7,13,34,.95));box-shadow:inset 0 0 22px rgba(245,158,11,.4)}
-.d3-face:nth-child(1){transform:translateZ(42px)}.d3-face:nth-child(2){transform:rotateY(180deg) translateZ(42px)}
-.d3-face:nth-child(3){transform:rotateY(90deg) translateZ(42px)}.d3-face:nth-child(4){transform:rotateY(-90deg) translateZ(42px)}
-.d3-face:nth-child(5){transform:rotateX(90deg) translateZ(42px)}.d3-face:nth-child(6){transform:rotateX(-90deg) translateZ(42px)}
+.d3-coin-scene{position:relative;width:104px;height:104px;perspective:700px;flex:none;margin:4px 12px 4px 4px}
+.d3-coin{position:relative;width:100%;height:100%;transform-style:preserve-3d;animation:d3coin 7s linear infinite}
+.d3-coin img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 10px 10px rgba(0,0,0,.55)) drop-shadow(0 0 14px rgba(251,191,36,.35))}
+.d3-coin img.f{transform:translateZ(4px)}.d3-coin img.b{transform:rotateY(180deg) translateZ(4px)}
+.d3-coin-shadow{position:absolute;left:14%;right:14%;bottom:-14px;height:14px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.55),transparent);animation:d3shadow 7s linear infinite}
+@keyframes d3coin{from{transform:rotateY(0)}to{transform:rotateY(360deg)}}
+@keyframes d3shadow{0%,50%,100%{transform:scaleX(1);opacity:.9}25%,75%{transform:scaleX(.25);opacity:.5}}
 .d3-title{margin:0;font-size:34px;font-weight:900;letter-spacing:.5px;line-height:1.05;
   background:linear-gradient(90deg,#fde68a,#f59e0b 38%,#fff 72%);-webkit-background-clip:text;background-clip:text;color:transparent;
   filter:drop-shadow(0 4px 0 rgba(0,0,0,.4)) drop-shadow(0 10px 14px rgba(0,0,0,.35))}
@@ -1511,19 +1743,26 @@ async function commitStaffImport() {
 
   <div className="d3-hero">
     <div className="d3-brand">
-      <div className="d3-cube-scene"><div className="d3-cube">
-        <div className="d3-face">VPP</div><div className="d3-face">DP</div><div className="d3-face">CELL</div>
-        <div className="d3-face">★</div><div className="d3-face">🛡</div><div className="d3-face">⚑</div>
-      </div></div>
+      <div className="d3-coin-scene">
+        <div className="d3-coin">
+          <img className="f" src="/images/delhi-police-logo.png" alt="Delhi Police logo" />
+          <img className="b" src="/images/delhi-police-logo.png" alt="" />
+        </div>
+        <div className="d3-coin-shadow" />
+      </div>
       <div>
         <h2 className="d3-title">VPP Deployment Cell</h2>
         <p className="d3-sub">Command Dashboard • {selectedDate}</p>
       </div>
     </div>
-    <label className="d3-date">
-      <span>Select Dashboard Date</span>
-      <input type="date" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} />
-    </label>
+    <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
+      <button type="button" onClick={() => { setStmtFrom(selectedDate); setStmtTo(selectedDate); setActivePage("statement"); }}
+        style={{ border: 0, borderRadius: 16, padding: "0 18px", fontWeight: 800, cursor: "pointer", color: "#1c1203", background: "linear-gradient(180deg,#fde68a,#f59e0b)", boxShadow: "0 5px 0 #92400e,0 12px 20px rgba(0,0,0,.45)" }}>🖨 Print Statement</button>
+      <label className="d3-date">
+        <span>Select Dashboard Date</span>
+        <input type="date" value={selectedDate} onChange={e => setSelectedDate(e.target.value)} />
+      </label>
+    </div>
   </div>
 
   <div className="d3-kpis">
