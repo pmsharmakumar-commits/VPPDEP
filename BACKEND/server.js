@@ -2252,12 +2252,12 @@ app.use("/api", (req, res) => {
 // START SERVER
 initializeAdmin()
   .then(() => {
-    app.listen(PORT, () => {
-      console.log("----------------------------------");
-      console.log("Staff Deployment API is running");
-      console.log(`Server: http://localhost:${PORT}`);
-      console.log("----------------------------------");
-    });
+   app.listen(PORT, () => {
+  console.log("----------------------------------");
+  console.log("Staff Deployment API is running");
+  console.log(`Server: http://localhost:${PORT}`);
+  console.log("----------------------------------");
+});
   })
   .catch(error => {
     console.error("Backend initialization failed:", error);
