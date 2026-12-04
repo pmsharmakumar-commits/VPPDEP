@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Staff Deployment</string>
+    <string name="title_activity_main">Staff Deployment</string>
+    <string name="package_name">in.department.staffdeployment</string>
+    <string name="custom_url_scheme">in.department.staffdeployment</string>
+</resources>
