@@ -7,11 +7,15 @@ const jwt = require("jsonwebtoken");
 const rateLimit = require("express-rate-limit");
 const dotenv = require("dotenv");
 const crypto = require("crypto");
-const db = require("./database");
 
 dotenv.config();
 
+const db = require("./database");
 const app = express();
+const path = require("path");
+const fs = require("fs");
+const frontendDistPath = path.join(__dirname, "../FRONTEND/dist");
+const frontendIndexPath = path.join(frontendDistPath, "index.html");
 
 // Create audit log table if it does not exist
 db.exec(`
@@ -587,7 +591,15 @@ app.patch(
 // ==========================================
 
 // Health check
+app.get("/health", (req, res) => {
+  res.json({ message: "Staff Deployment API is running" });
+});
+
 app.get("/", (req, res) => {
+  if (fs.existsSync(frontendIndexPath)) {
+    return res.sendFile(frontendIndexPath);
+  }
+
   res.json({
     message: "Staff Deployment API is running"
   });
@@ -2248,7 +2260,17 @@ app.use("/api", (req, res) => {
   res.status(404).json({
     message: "API endpoint not found"
   });
-}); 
+});
+
+app.use(express.static(frontendDistPath));
+app.use((req, res, next) => {
+  if (req.method !== "GET" || !fs.existsSync(frontendIndexPath)) {
+    return next();
+  }
+
+  res.sendFile(frontendIndexPath);
+});
+
 // START SERVER
 initializeAdmin()
   .then(() => {

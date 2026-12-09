@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: staff-deployment-app
+    runtime: node
+    plan: starter
+    buildCommand: npm ci --prefix BACKEND && npm ci --prefix FRONTEND && npm run build --prefix FRONTEND
+    startCommand: npm start --prefix BACKEND
+    healthCheckPath: /health
+    disk:
+      name: staff-deployment-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_PATH
+        value: /var/data/staff_deployment.db
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false

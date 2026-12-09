@@ -1,6 +1,6 @@
 const Database = require("better-sqlite3");
 
-const db = new Database("staff_deployment.db");
+const db = new Database(process.env.DATABASE_PATH || "staff_deployment.db");
 
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");

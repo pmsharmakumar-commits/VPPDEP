@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import "./App.css";
 
-const API = "http://localhost:5000/api";
+const API = import.meta.env.VITE_API_URL || (
+  import.meta.env.DEV ? "http://localhost:5000/api" : "/api"
+);
 function getLocalDateString() {
   const today = new Date();
 
