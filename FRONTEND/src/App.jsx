@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import "./App.css";
 
 const API = import.meta.env.VITE_API_URL || (
-  import.meta.env.DEV ? "http://localhost:5000/api" : "/api"
+  import.meta.env.DEV ? "http://127.0.0.1:5001/api" : "/api"
 );
 function getLocalDateString() {
   const today = new Date();
@@ -192,6 +192,7 @@ const [showOfficerManagement, setShowOfficerManagement] = useState(false);
   getLocalDateString()
 );
 const [deploymentSearch, setDeploymentSearch] = useState("");
+const [staffSearch, setStaffSearch] = useState("");
   const [message, setMessage] = useState("");
 
   const [login, setLogin] = useState({
@@ -913,6 +914,17 @@ const dutyDateAvailableStaff = getAvailableStaffForRange(
 
   // LOGIN SCREEN
   // Search and filter deployments
+  const filteredStaff = staff.filter(person => {
+  const search = staffSearch.trim().toLowerCase();
+
+  return (
+    String(person.name || "").toLowerCase().includes(search) ||
+    String(person.designation || "").toLowerCase().includes(search) ||
+    String(person.belt_number || "").toLowerCase().includes(search) ||
+    String(person.pis_no || "").toLowerCase().includes(search) ||
+    String(person.mobile_number || "").toLowerCase().includes(search)
+  );
+});
 const filteredDeployments = deployments.filter(duty => {
   const search = deploymentSearch.toLowerCase().trim();
 
@@ -2811,7 +2823,7 @@ async function commitStaffImport() {
         required
       >
         <option value="">Choose Staff</option>
-        {staff.map(person => (
+        {filteredStaff.map(person => (
           <option key={person.id} value={person.id}>
             {person.name} - {person.designation}
           </option>
@@ -2965,7 +2977,13 @@ async function commitStaffImport() {
 
       <section className="panel" style={phase5PageStyle("staff")}>
         <h2>Staff Directory</h2>
-
+<input
+  type="text"
+  placeholder="Search by Name, Designation, Belt No., PIS No. or Mobile No."
+  value={staffSearch}
+  onChange={e => setStaffSearch(e.target.value)}
+  style={{ width: "100%", marginBottom: "15px" }}
+/>
 <div className="table-wrap">
   <table>
     <thead>
@@ -2985,7 +3003,7 @@ async function commitStaffImport() {
     </thead>
 
     <tbody>
-      {staff.map(person => (
+      {filteredStaff.map(person => (
         <tr key={person.id}>
           <td>{person.serial_no || "-"}</td>
           <td>{person.name || "-"}</td>
@@ -3019,10 +3037,13 @@ async function commitStaffImport() {
         </tr>
       ))}
 
-      {staff.length === 0 && (
+      {filteredStaff.length === 0 && (
         <tr>
           <td colSpan={isAdmin ? 11 : 10}>
-            No staff records available
+            {filteredStaff.length === 0
+  ? "No staff records available"
+  : "No matching staff records found"}
+
           </td>
         </tr>
       )}
@@ -3133,7 +3154,7 @@ async function commitStaffImport() {
               {filteredDeployments.length === 0 && (
                 <tr>
                   <td colSpan={11}>
-                    {deployments.length === 0
+                    {filteredDeployments.length === 0
                       ? "No deployment records available"
                       : "No matching deployments found"}
                   </td>

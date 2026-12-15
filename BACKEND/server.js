@@ -76,6 +76,8 @@ app.use(helmet());
 const frontendOrigins = [process.env.FRONTEND_URL || "http://localhost:5173"];
 if (!process.env.FRONTEND_URL) {
   frontendOrigins.push("http://127.0.0.1:5173");
+  frontendOrigins.push("http://127.0.0.1:5174");
+  frontendOrigins.push("http://localhost:5174");
 }
 
 app.use(cors({
