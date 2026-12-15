@@ -15,6 +15,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
+    "iconv-lite": "^0.7.3",
     "jsonwebtoken": "^9.0.3"
   },
   "devDependencies": {

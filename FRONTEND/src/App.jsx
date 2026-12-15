@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import "./App.css";
 
 const API = import.meta.env.VITE_API_URL || (
-  import.meta.env.DEV ? "http://localhost:5000/api" : "/api"
+  import.meta.env.DEV ? "http://127.0.0.1:5001/api" : "/api"
 );
 function getLocalDateString() {
   const today = new Date();
